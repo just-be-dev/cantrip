@@ -5,7 +5,8 @@
 //! {
 //!   "hotkey": "option+space",   // modifiers: cmd, option/alt, ctrl, shift
 //!   "bun": "/path/to/bun",      // optional; found automatically otherwise
-//!   "theme": "sigil"            // sigil or arcane; the one chosen in the bar wins
+//!   "theme": "sigil",           // sigil or arcane; the one chosen in the bar wins
+//!   "boosts": { "no": "Notion" } // query -> result(s) to rank first (`fuzzy::Boosts`)
 //! }
 //! ```
 
@@ -20,6 +21,8 @@ pub struct Config {
     pub bun: Option<String>,
     /// The theme to start in until one is chosen in the bar (`views::theme`).
     pub theme: Option<String>,
+    /// Results to rank first for a query, above the fuzzy order (`fuzzy::Boosts`).
+    pub boosts: crate::fuzzy::Boosts,
 }
 
 /// The hotkey when config.json names none.
@@ -31,6 +34,7 @@ impl Default for Config {
             hotkey: DEFAULT_HOTKEY.into(),
             bun: None,
             theme: None,
+            boosts: Default::default(),
         }
     }
 }
@@ -244,6 +248,16 @@ mod tests {
             (c.hotkey.as_str(), c.bun.as_deref()),
             ("option+space", Some("~/bin/bun"))
         );
+    }
+
+    #[test]
+    fn boosts_take_a_name_or_a_list_and_keep_the_rest_of_the_file() {
+        let text = r#"{ "boosts": { "no": "Notion", "c": ["Calendar", "Calculator"] } }"#;
+        let c = Config::parse(text).unwrap();
+        assert_eq!(c.boosts.for_query("not"), ["notion"]);
+        assert_eq!(c.boosts.for_query("ca"), ["calendar", "calculator"]);
+        let saved = with_hotkey(Some(text), Some("cmd+k")).unwrap();
+        assert_eq!(Config::parse(&saved).unwrap().boosts, c.boosts);
     }
 
     #[test]

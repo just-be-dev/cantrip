@@ -161,6 +161,23 @@ impl Services {
         }
     }
 
+    /// What the root search learned from picks (`learn`), kept in user defaults as JSON.
+    pub fn load_learned(&self) -> crate::learn::Learned {
+        if self.live {
+            crate::platform::load_string("learned")
+                .map(|text| crate::learn::Learned::parse(&text))
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        }
+    }
+
+    pub fn save_learned(&mut self, learned: &crate::learn::Learned) {
+        if self.live {
+            crate::platform::save_string("learned", &learned.to_json())
+        }
+    }
+
     /// The theme last chosen in the bar, if any.
     pub fn load_theme(&self) -> Option<Theme> {
         if self.live {

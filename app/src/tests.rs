@@ -1199,3 +1199,102 @@ fn the_theme_and_login_settings() {
     assert_eq!(log(&mut rt), ["toggle-login"]);
     assert_eq!(rt.state.current_actions()[0].title, "Turn Off");
 }
+
+/// Close the bar and open it again, empty.
+fn press_clear(rt: &mut Runtime<Cantrip>) {
+    rt.update(|s, _| s.hide_panel());
+    reopen(rt);
+}
+
+/// The root search with Notes and Notion installed, Notes a good deal more used.
+fn notes_and_notion(s: &mut Cantrip) {
+    fixtures::root(s);
+    for name in ["Notes", "Notion"] {
+        s.apps.push(crate::catalog::AppEntry {
+            name: name.into(),
+            path: format!("/Applications/{name}.app"),
+        });
+    }
+    s.usage.insert("app:/Applications/Notes.app".into(), 20);
+    s.changed();
+}
+
+/// Type `query`, pick `title` from the results (it closes the bar), and open the bar again.
+fn pick(rt: &mut Runtime<Cantrip>, query: &str, title: &str) {
+    type_text(rt, query);
+    let at = titles(rt).iter().position(|t| t == title).expect(title);
+    for _ in 0..at {
+        press(rt, Key::Down);
+    }
+    press(rt, Key::Enter);
+    assert!(!rt.state.visible);
+    reopen(rt);
+}
+
+fn reopen(rt: &mut Runtime<Cantrip>) {
+    rt.update(|s, _| s.show_panel());
+    settle(rt);
+}
+
+#[test]
+fn picks_teach_the_search_what_a_query_means() {
+    let mut rt = runtime(notes_and_notion);
+    type_text(&mut rt, "no");
+    assert_eq!(
+        &titles(&rt)[..2],
+        ["Notes", "Notion"],
+        "nothing learned yet"
+    );
+    press_clear(&mut rt);
+    for _ in 0..3 {
+        pick(&mut rt, "no", "Notion");
+    }
+    assert!(log(&mut rt).contains(&"open /Applications/Notion.app".to_string()));
+    type_text(&mut rt, "No");
+    assert_eq!(titles(&rt)[0], "Notion", "case-insensitive");
+    press_clear(&mut rt);
+    type_text(&mut rt, "not");
+    assert_eq!(titles(&rt)[0], "Notion", "and as you type on");
+    press_clear(&mut rt);
+    type_text(&mut rt, "notes");
+    assert_eq!(titles(&rt)[0], "Notes", "until it no longer matches");
+    press_clear(&mut rt);
+    type_text(&mut rt, "cal");
+    assert_eq!(
+        &titles(&rt)[..2],
+        ["Calendar", "Calculator"],
+        "other queries as they were"
+    );
+}
+
+#[test]
+fn learned_results_that_are_gone_are_ignored() {
+    let mut rt = runtime(notes_and_notion);
+    for _ in 0..3 {
+        pick(&mut rt, "no", "Notion");
+    }
+    rt.state.apps.retain(|a| a.name != "Notion");
+    rt.state.changed();
+    type_text(&mut rt, "no");
+    assert_eq!(titles(&rt)[0], "Notes");
+}
+
+#[test]
+fn config_boosts_put_their_results_first() {
+    let mut rt = runtime(notes_and_notion);
+    rt.state.boosts =
+        serde_json::from_str(r#"{ "no": ["Missing App", "notion"], "ca": "Calculator" }"#).unwrap();
+    rt.state.changed();
+    type_text(&mut rt, "NO");
+    assert_eq!(
+        &titles(&rt)[..2],
+        ["Notion", "Notes"],
+        "the missing name is skipped"
+    );
+    press_clear(&mut rt);
+    type_text(&mut rt, "cal");
+    assert_eq!(&titles(&rt)[..2], ["Calculator", "Calendar"]);
+    press_clear(&mut rt);
+    type_text(&mut rt, "saf");
+    assert_eq!(titles(&rt)[0], "Safari", "no rule, as before");
+}

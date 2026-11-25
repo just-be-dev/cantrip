@@ -15,6 +15,7 @@ mod fixtures;
 mod fuzzy;
 mod host;
 mod icons;
+mod learn;
 mod platform;
 mod protocol;
 mod services;
@@ -143,6 +144,8 @@ fn start(s: &mut Cantrip, config: Config, handle: AppHandle<Cantrip>) {
 
     // The hotkey is registered here, not with the App builder, so Settings can change it.
     s.hotkey = config.hotkey.clone();
+    s.boosts = config.boosts.clone();
+    s.changed();
     s.register_hotkey();
     s.login = s.services.login_enabled();
 

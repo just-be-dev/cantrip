@@ -75,6 +75,22 @@ The bar's search finds the same commands.
 The bar hides when it loses focus. Reopen it within 90 seconds and you're
 right where you left off; after that it starts fresh.
 
+## Search ranking
+
+The search learns what you mean. Every time you pick a result after typing
+something, Cantrip remembers that pick for that query: type `no`, choose Notion
+a few times, and Notion comes above Notes for `no`. Picks also count, at half
+weight, for queries that start one another (choosing Notion after `not` helps
+`no`, and the other way round). One pick is a nudge, a few make a habit, and
+a pick's weight halves every week without another, so what you chose lately
+wins over old habits. A learned result still has to match what you type, so
+typing on to `notes` gives Notes. What's learned stays on this Mac, in
+Cantrip's user defaults; `defaults delete dev.just-be.cantrip learned` forgets
+it all.
+
+For a ranking that should never change, add `boosts` to
+[config.json](#config).
+
 ## Writing a spell
 
 A spell is a `.ts` file in your grimoire, `~/.config/cantrip/grimoire/`. Every exported
@@ -294,8 +310,21 @@ menu):
 `~/.config/cantrip/config.json` (optional; Settings writes `hotkey` for you):
 
 ```json
-{ "hotkey": "option+space", "bun": "/opt/homebrew/bin/bun", "theme": "sigil" }
+{
+  "hotkey": "option+space",
+  "bun": "/opt/homebrew/bin/bun",
+  "theme": "sigil",
+  "boosts": { "no": "Notion", "ca": ["Calendar", "Calculator"] }
+}
 ```
+
+`boosts` pins results to the top of the search, above anything learned: for
+each query, a result's name (or a list of them, in order) or its id
+(`app:/Applications/Notion.app`). A rule applies while what you type starts
+with its query, ignoring case (`no` covers `not` and `notion` too); when several
+fit, the longest wins. A pinned result still has to match what you type, and a
+name that matches nothing is ignored. Edits take effect the next time Cantrip
+starts.
 
 `theme` is the bar's magic: `sigil` (the default: ink and tarnished gold, letters
 that arrive as orbs and runes) or `arcane` (violet glass, sparkles and sparks).

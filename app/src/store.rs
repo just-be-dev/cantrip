@@ -14,6 +14,7 @@ use rune::{
 use crate::catalog::AppEntry;
 use crate::fuzzy;
 use crate::icons::Icon;
+use crate::learn::Learned;
 use crate::protocol::*;
 use crate::services::Services;
 use crate::views::book::Book;
@@ -321,6 +322,10 @@ pub struct Cantrip {
     /// Set by Reload Grimoire / Restart Host; the next spell list reports back and clears it.
     pub reload_requested: bool,
     pub usage: HashMap<String, i64>,
+    /// What the root search learned from the picks made in it (`learn`).
+    pub learned: Learned,
+    /// config.json's ranking rules for the root search; they win over what's learned.
+    pub boosts: crate::fuzzy::Boosts,
     pub services: Services,
     /// When installed apps were last scanned.
     pub last_scan: Option<Instant>,
@@ -358,6 +363,7 @@ impl Cantrip {
         let mut field = TextEdit::new("");
         field.focused = true;
         let usage = services.load_usage();
+        let learned = services.load_learned();
         let theme = services.load_theme().unwrap_or_default();
         Cantrip {
             commands: Vec::new(),
@@ -381,6 +387,8 @@ impl Cantrip {
             hidden_at: None,
             reload_requested: false,
             usage,
+            learned,
+            boosts: Default::default(),
             services,
             last_scan: None,
             revealed: true,
@@ -764,14 +772,21 @@ impl Cantrip {
             candidates.sort_by_key(|c| std::cmp::Reverse(c.2));
             return candidates.into_iter().map(|c| c.0).collect();
         }
-        let mut scored: Vec<(Row, i64)> = candidates
+        // config.json's boosts first, in their order; then the fuzzy order, nudged by use and
+        // lifted by what was picked for this query before.
+        let boosted = self.boosts.for_query(&self.root_query);
+        let now = crate::learn::now();
+        let mut scored: Vec<(Row, Option<usize>, i64)> = candidates
             .into_iter()
             .filter_map(|(row, fields, u)| {
-                fuzzy::score_fields(&self.root_query, &fields).map(|s| (row, s + (u * 15).min(300)))
+                let score = fuzzy::score_fields(&self.root_query, &fields)?;
+                let rank = fuzzy::Boosts::rank(boosted, &row.title, &row.id);
+                let lift = self.learned.lift(&self.root_query, &row.id, now);
+                Some((row, rank, score + (u * 15).min(300) + lift))
             })
             .collect();
-        scored.sort_by_key(|s| std::cmp::Reverse(s.1));
-        scored.into_iter().map(|(r, _)| r).collect()
+        scored.sort_by_key(|s| (s.1.unwrap_or(usize::MAX), std::cmp::Reverse(s.2)));
+        scored.into_iter().map(|(r, ..)| r).collect()
     }
 
     pub fn selected_row(&self) -> Option<Row> {
@@ -810,7 +825,10 @@ impl Cantrip {
                 self.hide_panel();
             }
             ActionKindItem::CopyText(text) => self.copy(text, tx),
-            ActionKindItem::Builtin(builtin) => self.perform_builtin(builtin, tx),
+            ActionKindItem::Builtin(builtin) => {
+                self.learn(&format!("builtin:{}", builtin.raw()));
+                self.perform_builtin(builtin, tx)
+            }
             ActionKindItem::Wire(wire) => self.perform_wire(wire, tx),
             ActionKindItem::DaemonMenu { daemon, item } => {
                 if let Some(row) = self.selected_row() {
@@ -1402,6 +1420,23 @@ impl Cantrip {
     fn bump_usage(&mut self, key: &str) {
         *self.usage.entry(key.to_string()).or_insert(0) += 1;
         self.services.save_usage(&self.usage);
+        self.learn(key);
+        self.changed();
+    }
+
+    /// `id` was picked: if from the root search with something typed, remember it for that
+    /// query.
+    fn learn(&mut self, id: &str) {
+        let root_showing = self.session.is_none()
+            && self.picker.is_none()
+            && self.settings.is_none()
+            && self.book.is_none();
+        if !root_showing || self.root_query.trim().is_empty() {
+            return;
+        }
+        let query = self.root_query.clone();
+        self.learned.record(&query, id, crate::learn::now());
+        self.services.save_learned(&self.learned);
         self.changed();
     }
 
