@@ -320,25 +320,12 @@ struct DaemonItem {
     choices: Rc<RefCell<Vec<WireMenuItem>>>,
     current: Option<WireStatusItem>,
     ring: Option<Rc<RingAnimator>>,
-    id: String,
-    on_event: OnDaemonEvent,
     /// What a click sends instead of opening the menu (`WireStatusItem::click`).
     click: Rc<RefCell<Option<String>>>,
-    hiding: Rc<RefCell<Hiding>>,
+    /// Other apps' items left of this one, hidden while `WireStatusItem::hide_left`.
+    hider: menubar_hide::Hider,
     _target: Retained<MenuTarget>,
 }
-
-/// Other apps' items left of this one, hidden while `WireStatusItem::hide_left`.
-#[derive(Default)]
-struct Hiding {
-    wanted: bool,
-    hold: Option<menubar_hide::Hold>,
-    /// Hiding waits a moment: for a new item to take its place, and for the bar to settle
-    /// after being shown, so the positions read are where items really are.
-    timer: Option<Retained<NSTimer>>,
-}
-
-const HIDE_DELAY: f64 = 0.35;
 
 impl DaemonItem {
     fn new(mtm: MainThreadMarker, id: &str, on_event: OnDaemonEvent) -> Self {
@@ -402,6 +389,12 @@ impl DaemonItem {
         menu.setAutoenablesItems(false);
         menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
         item.setMenu(Some(&menu));
+        let hider = {
+            let id = id.to_string();
+            menubar_hide::Hider::new(item.clone(), move |why| {
+                on_event(&id, DaemonEvent::Note(why))
+            })
+        };
         DaemonItem {
             item,
             menu,
@@ -409,9 +402,7 @@ impl DaemonItem {
             current: None,
             ring: None,
             click,
-            hiding: Rc::default(),
-            id: id.to_string(),
-            on_event,
+            hider,
             _target: target,
         }
     }
@@ -442,53 +433,12 @@ impl DaemonItem {
         }
     }
 
-    fn set_hide_left(&self, wanted: bool) {
-        let mut hiding = self.hiding.borrow_mut();
-        if hiding.wanted == wanted {
-            return;
-        }
-        hiding.wanted = wanted;
-        if let Some(timer) = hiding.timer.take() {
-            timer.invalidate();
-        }
-        if !wanted {
-            hiding.hold = None;
-            return;
-        }
-        let (state, item, on_event, id) = (
-            Rc::downgrade(&self.hiding),
-            self.item.clone(),
-            self.on_event.clone(),
-            self.id.clone(),
-        );
-        let block = RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
-            let Some(state) = state.upgrade() else {
-                return;
-            };
-            let result = {
-                let mut hiding = state.borrow_mut();
-                hiding.timer = None;
-                if !hiding.wanted || hiding.hold.is_some() {
-                    return;
-                }
-                menubar_hide::hide_left_of(&item).map(|hold| hiding.hold = Some(hold))
-            };
-            if let Err(why) = result {
-                on_event(&id, DaemonEvent::Note(why));
-            }
-        });
-        let timer =
-            unsafe { NSTimer::timerWithTimeInterval_repeats_block(HIDE_DELAY, false, &block) };
-        unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
-        hiding.timer = Some(timer);
-    }
-
     fn apply(&mut self, mtm: MainThreadMarker, status: &WireStatusItem) {
         let previous = self.current.replace(status.clone());
         if previous.as_ref().is_none_or(|p| p.click != status.click) {
             self.set_click(mtm, status.click.clone());
         }
-        self.set_hide_left(status.hide_left);
+        self.hider.set(status.hide_left);
         let Some(button) = self.item.button(mtm) else {
             return;
         };
@@ -621,7 +571,6 @@ impl Drop for DaemonItem {
         if let Some(ring) = self.ring.take() {
             ring.stop();
         }
-        self.set_hide_left(false);
         NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
     }
 }
