@@ -1,6 +1,7 @@
 //! The macOS side: what Rune doesn't draw or do itself. NSWorkspace, user defaults, the
 //! login item, the app bundle, SF Symbols rasterized for Rune, and the menu bar items.
 
+pub mod menubar_hide;
 pub mod ring;
 pub mod statusbar;
 

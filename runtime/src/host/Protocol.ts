@@ -27,7 +27,10 @@ export const InvokeAction = Schema.Struct({
 export const Pop = Schema.Struct({ type: Schema.tag("pop"), session: Schema.String, depth: Schema.Int })
 export const Close = Schema.Struct({ type: Schema.tag("close"), session: Schema.String })
 export const Reload = Schema.Struct({ type: Schema.tag("reload") })
-/** The user chose `item` (a `WireMenuItem.id`) in a daemon's menu, or from the bar's search. */
+/**
+ * The user chose `item` (a `WireMenuItem.id`) in a daemon's menu, or from the bar's search,
+ * or clicked an item whose `click` is `item`.
+ */
 export const MenuSelect = Schema.Struct({ type: Schema.tag("menu"), daemon: Schema.String, item: Schema.String })
 /** The app is about to restart the host (not quit): daemons should hand their state over. */
 export const Handoff = Schema.Struct({ type: Schema.tag("handoff") })
@@ -147,6 +150,10 @@ export interface WireStatusItem {
   readonly label?: string | undefined
   readonly tooltip?: string | undefined
   readonly menu: ReadonlyArray<WireMenuEntry>
+  /** Set when a click runs something instead of opening the menu: sent back in `menu` as the item. */
+  readonly click?: string | undefined
+  /** Hide other apps' menu bar items left of this one (macOS 27+). */
+  readonly hideLeft: boolean
 }
 
 export type Outbound =

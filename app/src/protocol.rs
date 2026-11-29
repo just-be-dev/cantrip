@@ -209,6 +209,13 @@ pub struct WireStatusItem {
     pub tooltip: Option<String>,
     #[serde(default)]
     pub menu: Vec<WireMenuEntry>,
+    /// Set when clicking runs something instead of opening the menu (which a right-click
+    /// opens): sent back as `AppMessage::Menu`'s item.
+    #[serde(default)]
+    pub click: Option<String>,
+    /// Hide other apps' menu bar items left of this one (macOS 27+).
+    #[serde(default)]
+    pub hide_left: bool,
 }
 
 /// Host → app.
@@ -410,6 +417,22 @@ mod tests {
         assert_eq!(
             (copy.action, copy.progress, copy.tone),
             (MenuAction::Copy, Some(0.4), WireTone::Critical)
+        );
+        assert_eq!((item.click, item.hide_left), (None, false));
+    }
+
+    #[test]
+    fn decodes_a_status_item_that_acts_on_click_and_hides_left() {
+        let msg = decode(
+            r#"{"type":"status","daemon":"barkeep","item":{"title":"Barkeep","icon":{"kind":"image","value":"chevron.left"},
+              "menu":[],"click":"click","hideLeft":true}}"#,
+        );
+        let HostMessage::Status { item, .. } = msg else {
+            panic!()
+        };
+        assert_eq!(
+            (item.click.as_deref(), item.hide_left),
+            (Some("click"), true)
         );
     }
 

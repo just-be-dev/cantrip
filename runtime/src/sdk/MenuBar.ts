@@ -76,6 +76,19 @@ export interface StatusItem {
   readonly title?: string | undefined
   readonly tooltip?: string | undefined
   readonly menu: ReadonlyArray<Entry>
+  /**
+   * Runs in the daemon when the item is clicked, instead of opening the menu.
+   * The menu then opens on a right-click (or ⌃/⌥-click).
+   */
+  readonly onClick?: Effect.Effect<unknown, unknown, DaemonServices> | undefined
+  /**
+   * While `true`, macOS hides every other app's menu bar items that sit left of
+   * this one (macOS 27 and later; Cantrip asks for Accessibility to see where
+   * they are). Hiding is per app: an app with any item right of this one stays.
+   * macOS's own items (clock, Wi-Fi, Control Center) always stay. It ends when
+   * this goes back to `false`, or the item goes away.
+   */
+  readonly hideLeft?: boolean | undefined
 }
 
 /**

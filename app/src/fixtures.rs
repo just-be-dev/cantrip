@@ -133,6 +133,8 @@ fn daemon() -> WireStatusItem {
             value: None,
             submenu: Vec::new(),
         })],
+        click: None,
+        hide_left: false,
     }
 }
 

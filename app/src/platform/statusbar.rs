@@ -24,6 +24,7 @@ use objc2_quartz_core::{
     CABasicAnimation, CAMediaTiming, CAMediaTimingFunction, kCAMediaTimingFunctionEaseInEaseOut,
 };
 
+use super::menubar_hide;
 use super::ring::{self, RingFrame};
 use crate::icons::Icon;
 use crate::protocol::{WireBarIcon, WireMenuEntry, WireMenuItem, WireStatusItem, WireTone};
@@ -33,6 +34,9 @@ use crate::protocol::{WireBarIcon, WireMenuEntry, WireMenuItem, WireStatusItem, 
 struct TargetIvars {
     on_choose: Box<dyn Fn(isize)>,
     on_open: Box<dyn Fn()>,
+    /// The status item's button was clicked (only items that run something on click).
+    on_click: Box<dyn Fn()>,
+    on_close: Box<dyn Fn()>,
 }
 
 define_class!(
@@ -47,6 +51,11 @@ define_class!(
         fn choose(&self, sender: &NSMenuItem) {
             (self.ivars().on_choose)(sender.tag());
         }
+
+        #[unsafe(method(click:))]
+        fn click(&self, _sender: &AnyObject) {
+            (self.ivars().on_click)();
+        }
     }
 
     unsafe impl NSObjectProtocol for MenuTarget {}
@@ -56,6 +65,11 @@ define_class!(
         fn menu_will_open(&self, _menu: &NSMenu) {
             (self.ivars().on_open)();
         }
+
+        #[unsafe(method(menuDidClose:))]
+        fn menu_did_close(&self, _menu: &NSMenu) {
+            (self.ivars().on_close)();
+        }
     }
 );
 
@@ -64,10 +78,14 @@ impl MenuTarget {
         mtm: MainThreadMarker,
         on_choose: impl Fn(isize) + 'static,
         on_open: impl Fn() + 'static,
+        on_click: impl Fn() + 'static,
+        on_close: impl Fn() + 'static,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(TargetIvars {
             on_choose: Box::new(on_choose),
             on_open: Box::new(on_open),
+            on_click: Box::new(on_click),
+            on_close: Box::new(on_close),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -155,6 +173,8 @@ impl MainItem {
                     on_command(*c)
                 }
             },
+            || {},
+            || {},
             || {},
         );
         let menu = NSMenu::new(mtm);
@@ -251,6 +271,10 @@ impl Drop for MainItem {
 pub enum DaemonEvent {
     Chose(Box<WireMenuItem>),
     Opened,
+    /// The item was clicked; send the host its `click` id.
+    Clicked(String),
+    /// Something to tell the user, e.g. why items can't be hidden.
+    Note(String),
 }
 
 /// Every daemon's menu bar item, by daemon id.
@@ -296,8 +320,25 @@ struct DaemonItem {
     choices: Rc<RefCell<Vec<WireMenuItem>>>,
     current: Option<WireStatusItem>,
     ring: Option<Rc<RingAnimator>>,
+    id: String,
+    on_event: OnDaemonEvent,
+    /// What a click sends instead of opening the menu (`WireStatusItem::click`).
+    click: Rc<RefCell<Option<String>>>,
+    hiding: Rc<RefCell<Hiding>>,
     _target: Retained<MenuTarget>,
 }
+
+/// Other apps' items left of this one, hidden while `WireStatusItem::hide_left`.
+#[derive(Default)]
+struct Hiding {
+    wanted: bool,
+    hold: Option<menubar_hide::Hold>,
+    /// Hiding waits a moment: for a new item to take its place, and for the bar to settle
+    /// after being shown, so the positions read are where items really are.
+    timer: Option<Retained<NSTimer>>,
+}
+
+const HIDE_DELAY: f64 = 0.35;
 
 impl DaemonItem {
     fn new(mtm: MainThreadMarker, id: &str, on_event: OnDaemonEvent) -> Self {
@@ -305,7 +346,46 @@ impl DaemonItem {
         // Remembers where the user dragged it (⌘-drag) across launches.
         item.setAutosaveName(Some(&NSString::from_str(&format!("cantrip.daemon.{id}"))));
         let choices: Rc<RefCell<Vec<WireMenuItem>>> = Rc::default();
-        let (on_choose, on_open, chosen) = (on_event.clone(), on_event, choices.clone());
+        let click: Rc<RefCell<Option<String>>> = Rc::default();
+        let menu = NSMenu::new(mtm);
+        let on_click = {
+            let (item, menu, click, on_event, id) = (
+                item.clone(),
+                menu.clone(),
+                click.clone(),
+                on_event.clone(),
+                id.to_string(),
+            );
+            move || {
+                let event = objc2_app_kit::NSApplication::sharedApplication(mtm).currentEvent();
+                let wants_menu = event.is_some_and(|e| {
+                    e.r#type() == objc2_app_kit::NSEventType::RightMouseUp
+                        || e.modifierFlags().intersects(
+                            NSEventModifierFlags::Control | NSEventModifierFlags::Option,
+                        )
+                });
+                let clicked = click.borrow().clone();
+                match clicked {
+                    Some(action) if !wants_menu => on_event(&id, DaemonEvent::Clicked(action)),
+                    _ => {
+                        // Attached just for this click; `on_close` takes it off again.
+                        item.setMenu(Some(&menu));
+                        if let Some(button) = item.button(mtm) {
+                            unsafe { button.performClick(None) };
+                        }
+                    }
+                }
+            }
+        };
+        let on_close = {
+            let (item, click) = (item.clone(), click.clone());
+            move || {
+                if click.borrow().is_some() {
+                    item.setMenu(None);
+                }
+            }
+        };
+        let (on_choose, on_open, chosen) = (on_event.clone(), on_event.clone(), choices.clone());
         let (id_choose, id_open) = (id.to_string(), id.to_string());
         let target = MenuTarget::new(
             mtm,
@@ -316,8 +396,9 @@ impl DaemonItem {
                 }
             },
             move || on_open(&id_open, DaemonEvent::Opened),
+            on_click,
+            on_close,
         );
-        let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
         menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
         item.setMenu(Some(&menu));
@@ -327,12 +408,87 @@ impl DaemonItem {
             choices,
             current: None,
             ring: None,
+            click,
+            hiding: Rc::default(),
+            id: id.to_string(),
+            on_event,
             _target: target,
         }
     }
 
+    /// Clicking either opens the menu (the default) or sends `click` and leaves the menu to
+    /// a right-click.
+    fn set_click(&self, mtm: MainThreadMarker, click: Option<String>) {
+        let Some(button) = self.item.button(mtm) else {
+            return;
+        };
+        let clickable = click.is_some();
+        *self.click.borrow_mut() = click;
+        if clickable {
+            self.item.setMenu(None);
+            unsafe {
+                button.setTarget(Some(&self._target));
+                button.setAction(Some(sel!(click:)));
+            }
+            button.sendActionOn(
+                objc2_app_kit::NSEventMask::LeftMouseUp | objc2_app_kit::NSEventMask::RightMouseUp,
+            );
+        } else {
+            unsafe {
+                button.setTarget(None);
+                button.setAction(None);
+            }
+            self.item.setMenu(Some(&self.menu));
+        }
+    }
+
+    fn set_hide_left(&self, wanted: bool) {
+        let mut hiding = self.hiding.borrow_mut();
+        if hiding.wanted == wanted {
+            return;
+        }
+        hiding.wanted = wanted;
+        if let Some(timer) = hiding.timer.take() {
+            timer.invalidate();
+        }
+        if !wanted {
+            hiding.hold = None;
+            return;
+        }
+        let (state, item, on_event, id) = (
+            Rc::downgrade(&self.hiding),
+            self.item.clone(),
+            self.on_event.clone(),
+            self.id.clone(),
+        );
+        let block = RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let result = {
+                let mut hiding = state.borrow_mut();
+                hiding.timer = None;
+                if !hiding.wanted || hiding.hold.is_some() {
+                    return;
+                }
+                menubar_hide::hide_left_of(&item).map(|hold| hiding.hold = Some(hold))
+            };
+            if let Err(why) = result {
+                on_event(&id, DaemonEvent::Note(why));
+            }
+        });
+        let timer =
+            unsafe { NSTimer::timerWithTimeInterval_repeats_block(HIDE_DELAY, false, &block) };
+        unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        hiding.timer = Some(timer);
+    }
+
     fn apply(&mut self, mtm: MainThreadMarker, status: &WireStatusItem) {
         let previous = self.current.replace(status.clone());
+        if previous.as_ref().is_none_or(|p| p.click != status.click) {
+            self.set_click(mtm, status.click.clone());
+        }
+        self.set_hide_left(status.hide_left);
         let Some(button) = self.item.button(mtm) else {
             return;
         };
@@ -465,6 +621,7 @@ impl Drop for DaemonItem {
         if let Some(ring) = self.ring.take() {
             ring.stop();
         }
+        self.set_hide_left(false);
         NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
     }
 }

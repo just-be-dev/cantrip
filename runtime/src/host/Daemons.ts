@@ -117,6 +117,8 @@ const encode = (
       }
     })
   const icon = item.icon ?? fallbackIcon
+  // Menu ids are digits and dots, so this can't collide.
+  if (item.onClick) handlers.set("click", item.onClick)
   return {
     handlers,
     wire: {
@@ -125,7 +127,9 @@ const encode = (
       icon: MenuBar.isRing(icon) ? ringIcon(icon) : { kind: "image", value: icon },
       label: item.title,
       tooltip: item.tooltip,
-      menu: entries("", item.menu)
+      menu: entries("", item.menu),
+      click: item.onClick ? "click" : undefined,
+      hideLeft: item.hideLeft ?? false
     }
   }
 }

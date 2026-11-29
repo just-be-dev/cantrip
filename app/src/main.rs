@@ -151,17 +151,24 @@ fn start(s: &mut Cantrip, config: Config, handle: AppHandle<Cantrip>) {
     s.services.host = Some(host);
 
     let bar_handle = handle.clone();
-    s.services.daemon_bar = Some(DaemonBar::new(move |daemon, event| {
-        let daemon = daemon.to_string();
-        match event {
-            DaemonEvent::Chose(item) => {
-                bar_handle.update(move |s, tx| s.choose_menu_item(&daemon, &item, tx))
+    s.services.daemon_bar =
+        Some(DaemonBar::new(move |daemon, event| {
+            let daemon = daemon.to_string();
+            match event {
+                DaemonEvent::Chose(item) => {
+                    bar_handle.update(move |s, tx| s.choose_menu_item(&daemon, &item, tx))
+                }
+                DaemonEvent::Opened => bar_handle
+                    .update(move |s, _| s.services.send(AppMessage::MenuOpened { daemon })),
+                DaemonEvent::Clicked(item) => bar_handle
+                    .update(move |s, _| s.services.send(AppMessage::Menu { daemon, item })),
+                DaemonEvent::Note(message) => bar_handle.update(move |s, _| {
+                    eprintln!("Cantrip: {daemon}: {message}");
+                    let theme = s.theme;
+                    s.services.hud(&message, theme);
+                }),
             }
-            DaemonEvent::Opened => {
-                bar_handle.update(move |s, _| s.services.send(AppMessage::MenuOpened { daemon }))
-            }
-        }
-    }));
+        }));
 
     let builtin = |command, b: Builtin, key| (command, b.title(), b.detail(), b.icon(), key);
     let menu = MainMenuSpec {

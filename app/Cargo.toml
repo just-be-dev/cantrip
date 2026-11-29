@@ -30,8 +30,8 @@ naga = { version = "~30.0.1", features = ["wgsl-in"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSAttributedString", "NSBundle", "NSDictionary", "NSGeometry", "NSObject", "NSString", "NSURL", "NSUserDefaults", "NSValue", "NSDate", "NSRunLoop", "NSTimer", "NSProcessInfo", "NSKeyValueCoding", "NSEnumerator", "block2"] }
-objc2-app-kit = { version = "0.3", features = ["NSAttributedString", "NSAppearance", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSProgressIndicator", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSText", "NSTextField", "NSView", "NSWorkspace", "NSApplication", "NSAccessibilityProtocols", "NSStringDrawing", "NSFontDescriptor", "block2", "objc2-quartz-core"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSAttributedString", "NSBundle", "NSDictionary", "NSGeometry", "NSObject", "NSString", "NSURL", "NSUserDefaults", "NSValue", "NSDate", "NSRunLoop", "NSTimer", "NSProcessInfo", "NSKeyValueCoding", "NSEnumerator", "NSError", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSAttributedString", "NSAppearance", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSProgressIndicator", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSText", "NSTextField", "NSView", "NSWorkspace", "NSRunningApplication", "NSApplication", "NSWindow", "NSAccessibilityProtocols", "NSStringDrawing", "NSFontDescriptor", "block2", "objc2-quartz-core"] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAAnimation", "CAMediaTimingFunction", "CAMediaTiming"] }
 objc2-service-management = { version = "0.3", features = ["SMAppService"] }
 
