@@ -46,6 +46,29 @@ jobs:
         with:
           workspaces: app
 
+      # Cantrip's self-signed certificate, so every release has the same
+      # designated requirement and Accessibility granted to one survives
+      # updates. The only secret here; without it bundle.sh signs ad hoc.
+      - name: Import the signing certificate
+        env:
+          P12: ${{ secrets.CANTRIP_SIGNING_P12 }}
+          PASSWORD: ${{ secrets.CANTRIP_SIGNING_PASSWORD }}
+        if: env.P12 != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          kc_password="$(openssl rand -base64 24)"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$kc_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$kc_password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" \
+            -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s \
+            -k "$kc_password" "$keychain" >/dev/null
+          others="$(security list-keychains -d user | tr -d '"')"
+          security list-keychains -d user -s "$keychain" $others
+          rm "$RUNNER_TEMP/signing.p12"
+
       - name: Build Cantrip.app
         run: scripts/bundle.sh
 

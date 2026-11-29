@@ -32,8 +32,18 @@ rsync -a --delete --exclude node_modules --exclude '*.log' "$root/runtime/" "$ap
 (cd "$app/Contents/Resources/runtime" && "$app/Contents/Resources/bun/bun" install --production --frozen-lockfile --ignore-scripts >/dev/null)
 rsync -a --delete --exclude node_modules "$root/grimoire/" "$app/Contents/Resources/grimoire/"
 
-echo "→ signing (ad hoc)"
-codesign --force --deep --sign - "$app" >/dev/null 2>&1
+# Signed with Cantrip's one self-signed certificate when it's in a keychain (CANTRIP_SIGN_IDENTITY
+# names another): macOS keys permissions like Accessibility to the signature's designated
+# requirement, and the certificate keeps that the same from build to build. Ad hoc changes it
+# with every build, so each update would need Accessibility granted again.
+identity="${CANTRIP_SIGN_IDENTITY:-Cantrip Code Signing}"
+if security find-identity -p codesigning 2>/dev/null | grep -qF "\"$identity\""; then
+  echo "→ signing ($identity)"
+  codesign --force --deep --sign "$identity" "$app" >/dev/null
+else
+  echo "→ signing (ad hoc: no \"$identity\" certificate, so updates lose Accessibility)"
+  codesign --force --deep --sign - "$app" >/dev/null 2>&1
+fi
 
 echo "✓ $app"
 
