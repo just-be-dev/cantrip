@@ -63,6 +63,15 @@ ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
 sha256="$(shasum -a 256 "$zip" | cut -d' ' -f1)"
 echo "  $(du -h "$zip" | cut -f1) · sha256 $sha256"
 
+# The upload is one request, and Cloudflare refuses bodies over 100 MB (a 413 before the site
+# sees it). Keep the runtime pruned (scripts/prune-runtime.sh) rather than raising this.
+limit=$((95 * 1000 * 1000))
+size="$(stat -f %z "$zip")"
+if ((size > limit)); then
+  echo "✗ the zip is $((size / 1000000)) MB; uploads over 100 MB fail, so slim the bundle" >&2
+  exit 1
+fi
+
 echo "→ publishing to $site"
 status="$(curl -sS -o "$tmp/response" -w '%{http_code}' -X PUT "$site/api/releases/$version" \
   -H "authorization: Bearer $token" \
