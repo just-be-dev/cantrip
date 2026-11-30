@@ -18,6 +18,8 @@ use crate::learn::Learned;
 use crate::protocol::*;
 use crate::services::Services;
 use crate::views::book::Book;
+use crate::views::oracle::{Familiar, Oracle};
+use crate::views::scribe::Scribe;
 use crate::views::theme::Theme;
 use crate::views::wand::{Gesture, Signals, Wand};
 
@@ -79,6 +81,47 @@ pub enum ActionKindItem {
     },
     /// A row of the settings (`Settings`).
     Setting(Setting),
+    /// Start a conversation with the agent (`!` in the root search).
+    AskAgent(String),
+    /// Leave the conversation and summon the oracle afresh.
+    NewConversation,
+    /// One of the agent's settings, chosen in ⌘K (`AgentPage`).
+    AgentPage(AgentPage),
+    /// Set the agent's model, by id.
+    SetModel(String),
+    /// Set the agent's effort (`low` … `max`).
+    SetEffort(String),
+}
+
+/// What the ⌘K panel lists while the oracle is here: the actions, or one of the agent's
+/// settings to choose from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentPage {
+    #[default]
+    Actions,
+    Model,
+    Effort,
+}
+
+/// What the agent is set to and could be, as the host last said (`HostMessage::Agent`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentInfo {
+    pub model: WireModel,
+    /// The effort it's asked for; none when its model takes none.
+    pub effort: Option<String>,
+    pub models: Vec<WireModel>,
+}
+
+/// An effort as it's shown: "High".
+pub fn effort_label(effort: &str) -> &str {
+    match effort {
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra High",
+        "max" => "Max",
+        other => other,
+    }
 }
 
 /// What the settings' rows do.
@@ -256,6 +299,8 @@ pub struct Frame {
     pub view: Option<WireView>,
     pub query: String,
     pub selection: usize,
+    /// The familiar's answer writing itself into this view (`views::scribe`).
+    pub scribe: Scribe,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -303,6 +348,21 @@ pub struct Cantrip {
     pub book: Option<Book>,
     /// Open over the root search when no spell is (`Builtin::OpenSettings`).
     pub settings: Option<Settings>,
+    /// `!` woke the wand, which is the agent: at the root search the field is a request for
+    /// it (`listening_at_root`). It stays awake through the conversation, so leaving one comes
+    /// back to it listening; ⌫ on an empty field or Esc puts it back to sleep.
+    pub listening: bool,
+    /// Counts the times it woke; each replays the listening view's entrance and brings another
+    /// greeting. When it last woke, on the frame clock.
+    pub wakes: u64,
+    pub woke_at: f64,
+    /// The familiar the wand summons for the agent (`views::oracle`), and where the view last
+    /// placed it, in window points (it stays there as it fades if its place goes first).
+    pub oracle: Oracle,
+    pub oracle_at: Cell<Option<[f32; 2]>>,
+    /// The frame clock, as of the last frame: when host messages arrive, as far as animations
+    /// are concerned.
+    pub clock: f64,
     /// The hotkey as config.json spells it ("option+space"), and why it isn't registered when
     /// it isn't.
     pub hotkey: String,
@@ -311,6 +371,10 @@ pub struct Cantrip {
     pub login: bool,
     pub actions_open: bool,
     pub actions_selection: usize,
+    /// Which list ⌘K shows (only ever not `Actions` while the oracle is here).
+    pub actions_page: AgentPage,
+    /// What the agent is set to, once the host has said (asked for on each summoning).
+    pub agent: Option<AgentInfo>,
     pub toast: Option<Toast>,
     /// The search field. It shows the query of whatever is on top (the root, or the session's
     /// top frame); `sync_field` puts that query back when the top changes.
@@ -375,11 +439,19 @@ impl Cantrip {
             picker: None,
             book: None,
             settings: None,
+            listening: false,
+            wakes: 0,
+            woke_at: 0.0,
+            oracle: Oracle::new(),
+            oracle_at: Cell::new(None),
+            clock: 0.0,
             hotkey: crate::config::DEFAULT_HOTKEY.into(),
             hotkey_error: None,
             login: false,
             actions_open: false,
             actions_selection: 0,
+            actions_page: AgentPage::Actions,
+            agent: None,
             toast: None,
             field,
             visible: false,
@@ -440,12 +512,101 @@ impl Cantrip {
         if text == self.query() {
             return;
         }
-        if self.session.is_none() {
+        // `!` at the root search wakes the wand: the `!` goes, and what follows is for it.
+        let mut text = text;
+        let summoned = self.at_root() && !self.listening && text.starts_with('!');
+        if summoned {
+            text.remove(0);
+            self.summon();
+        }
+        if self.wand_in_bar() {
             // The wand casts what was typed and takes back what was deleted.
-            let old = self.root_field_query().to_string();
+            let old = self.query().to_string();
             self.wand.edited(&old, &text, self.theme);
         }
+        if self.familiar().is_some() && !text.is_empty() {
+            self.oracle.heard();
+        }
         self.put_query(text);
+        if summoned {
+            self.changed();
+            self.sync_field();
+        }
+    }
+
+    /// At the root search, with nothing over it (no spell, picker, settings or book).
+    pub fn at_root(&self) -> bool {
+        self.session.is_none()
+            && self.picker.is_none()
+            && self.settings.is_none()
+            && self.book.is_none()
+    }
+
+    /// The wand is awake as the agent at the root search (`!`): the field is a request for
+    /// it, and the results make way for it listening (`views::listening`).
+    pub fn listening_at_root(&self) -> bool {
+        self.listening && self.at_root()
+    }
+
+    /// The wand summons the oracle: the root search makes way for it listening, its entrance
+    /// replayed and a new greeting written.
+    fn summon(&mut self) {
+        self.listening = true;
+        self.wakes += 1;
+        self.woke_at = self.clock;
+        self.wand.cue(Gesture::Summon);
+        self.services.send(AppMessage::AgentOptions);
+    }
+
+    /// Leaves the conversation (a turn still going stops with it) and summons the oracle
+    /// afresh, listening, as if just called: New Conversation in ⌘K.
+    pub fn new_conversation(&mut self) {
+        self.end_session();
+        self.root_query.clear();
+        self.root_selection = 0;
+        self.summon();
+        self.changed();
+        self.sync_field();
+    }
+
+    /// Puts the wand back to sleep: the root search is a search again.
+    pub fn stop_listening(&mut self) {
+        if !self.listening {
+            return;
+        }
+        self.listening = false;
+        if self.at_root() {
+            self.wand.cue(Gesture::Dismiss);
+        }
+        self.changed();
+    }
+
+    /// What the view on top is doing, when it says (`Activity`): a view that does keeps the
+    /// wand in the search bar, acting it out.
+    pub fn activity(&self) -> Option<Activity> {
+        match self.current_view()? {
+            WireView::Detail { activity, .. } => *activity,
+            WireView::List { .. } => None,
+        }
+    }
+
+    /// The wand is in the search bar (not a spell's back button).
+    pub fn wand_in_bar(&self) -> bool {
+        self.session.is_none() || self.activity().is_some()
+    }
+
+    /// What the wand is doing as the agent, if it's being it.
+    pub fn familiar(&self) -> Option<Familiar> {
+        if self.session.is_none() {
+            return self.listening_at_root().then_some(Familiar::Listening);
+        }
+        Some(match self.activity()? {
+            Activity::Idle => Familiar::Listening,
+            Activity::Thinking => Familiar::Thinking,
+            Activity::Working => Familiar::Working,
+            Activity::Speaking => Familiar::Speaking,
+            Activity::Failed => Familiar::Failed,
+        })
     }
 
     /// Make `text` the query of whatever is on top, without the wand's spells.
@@ -542,7 +703,11 @@ impl Cantrip {
 
     /// The label over the list, when it has one: the root's results, the picker's themes.
     pub fn section(&self) -> Option<&'static str> {
-        if self.session.is_some() || self.book.is_some() || !self.query().is_empty() {
+        if self.session.is_some()
+            || self.book.is_some()
+            || self.listening_at_root()
+            || !self.query().is_empty()
+        {
             None
         } else if self.picker.is_some() {
             Some("Themes")
@@ -568,14 +733,25 @@ impl Cantrip {
             if self.book.is_some() {
                 return "Search the grimoire…".into();
             }
+            if self.listening {
+                // The oracle's greeting says it, under it (`views::listening`).
+                return String::new();
+            }
             return "Cast a spell or open an app…".into();
         };
-        if let Some(Some(WireView::List {
-            placeholder: Some(p),
-            ..
-        })) = session.frames.last().map(|f| &f.view)
-        {
-            return p.clone();
+        match session.frames.last().map(|f| &f.view) {
+            Some(Some(WireView::List {
+                placeholder: Some(p),
+                ..
+            })) => return p.clone(),
+            // With the oracle here, the field says nothing: you're talking to it.
+            Some(Some(WireView::Detail {
+                activity: Some(_), ..
+            })) => return String::new(),
+            Some(Some(WireView::Detail {
+                input: Some(input), ..
+            })) => return input.placeholder.clone().unwrap_or_else(|| "Reply…".into()),
+            _ => {}
         }
         format!("Search {}…", session.command.title)
     }
@@ -639,6 +815,10 @@ impl Cantrip {
     }
 
     fn root_rows(&self) -> Vec<Row> {
+        // `!` hands the rest of the query to the agent instead of searching.
+        if self.listening {
+            return Vec::new();
+        }
         let mut candidates: Vec<(Row, Vec<String>, i64)> = Vec::new();
         let used = |id: &str| self.usage.get(id).copied().unwrap_or(0);
         for command in &self.commands {
@@ -793,7 +973,96 @@ impl Cantrip {
         self.rows().get(self.selection()).cloned()
     }
 
+    /// ⌘K's list: the view's actions and, while the oracle is here, its own (a new
+    /// conversation, its model and effort); or, on one of those settings' pages, its choices.
     pub fn current_actions(&self) -> Vec<ActionItem> {
+        if self.familiar().is_none() {
+            return self.view_actions();
+        }
+        let Some(agent) = &self.agent else {
+            return self.view_actions();
+        };
+        let tick = |on: bool| if on { "checkmark" } else { "" };
+        match self.actions_page {
+            AgentPage::Model if self.actions_open => agent
+                .models
+                .iter()
+                .map(|m| {
+                    ActionItem::new(
+                        &format!("model-{}", m.id),
+                        &m.name,
+                        tick(m.id == agent.model.id),
+                        ActionKindItem::SetModel(m.id.clone()),
+                    )
+                })
+                .collect(),
+            AgentPage::Effort if self.actions_open => agent
+                .model
+                .efforts
+                .iter()
+                .map(|e| {
+                    ActionItem::new(
+                        &format!("effort-{e}"),
+                        effort_label(e),
+                        tick(agent.effort.as_deref() == Some(e.as_str())),
+                        ActionKindItem::SetEffort(e.clone()),
+                    )
+                })
+                .collect(),
+            _ => {
+                let mut actions = self.view_actions();
+                if self.session.is_some() {
+                    actions.push(ActionItem::new(
+                        "new-conversation",
+                        "New Conversation",
+                        "plus.bubble",
+                        ActionKindItem::NewConversation,
+                    ));
+                }
+                actions.push(ActionItem::new(
+                    "model",
+                    &format!("Model: {}", agent.model.name),
+                    "cpu",
+                    ActionKindItem::AgentPage(AgentPage::Model),
+                ));
+                if let Some(effort) = &agent.effort {
+                    actions.push(ActionItem::new(
+                        "effort",
+                        &format!("Effort: {}", effort_label(effort)),
+                        "gauge.with.dots.needle.67percent",
+                        ActionKindItem::AgentPage(AgentPage::Effort),
+                    ));
+                }
+                actions
+            }
+        }
+    }
+
+    /// Opens ⌘K on one of the agent's settings, its current choice highlighted.
+    pub fn open_agent_page(&mut self, page: AgentPage) {
+        self.actions_open = true;
+        self.actions_page = page;
+        self.actions_selection = self
+            .current_actions()
+            .iter()
+            .position(|a| a.icon.as_deref() == Some("checkmark"))
+            .unwrap_or(0);
+    }
+
+    /// The view's own actions (or the request's, while the oracle listens).
+    fn view_actions(&self) -> Vec<ActionItem> {
+        if self.listening_at_root() {
+            let request = self.root_query.trim();
+            if request.is_empty() {
+                return Vec::new();
+            }
+            return vec![ActionItem::new(
+                "ask",
+                "Ask the Wand",
+                "wand.and.stars",
+                ActionKindItem::AskAgent(request.into()),
+            )];
+        }
         if let Some(WireView::Detail { actions, .. }) = self.current_view() {
             return actions.iter().map(ActionItem::wire).collect();
         }
@@ -804,6 +1073,7 @@ impl Cantrip {
 
     pub fn perform(&mut self, action: ActionItem, tx: &mut Tx) {
         self.actions_open = false;
+        self.actions_page = AgentPage::Actions;
         if action.kind != ActionKindItem::Setting(Setting::RecordHotkey) {
             self.stop_recording();
         }
@@ -856,6 +1126,39 @@ impl Cantrip {
                 self.show_toast(ToastStyle::Success, &title, None, tx);
             }
             ActionKindItem::Setting(setting) => self.perform_setting(setting, tx),
+            ActionKindItem::AskAgent(prompt) => self.ask(prompt),
+            ActionKindItem::NewConversation => self.new_conversation(),
+            ActionKindItem::AgentPage(page) => self.open_agent_page(page),
+            ActionKindItem::SetModel(model) => {
+                if let Some(agent) = &mut self.agent
+                    && let Some(chosen) = agent.models.iter().find(|m| m.id == model)
+                {
+                    // Until the host says, the effort stays if the new model takes it.
+                    if !agent
+                        .effort
+                        .as_ref()
+                        .is_some_and(|e| chosen.efforts.contains(e))
+                    {
+                        agent.effort = None;
+                    }
+                    agent.model = chosen.clone();
+                }
+                self.services.send(AppMessage::SetAgent {
+                    model: Some(model),
+                    effort: None,
+                });
+                self.changed();
+            }
+            ActionKindItem::SetEffort(effort) => {
+                if let Some(agent) = &mut self.agent {
+                    agent.effort = Some(effort.clone());
+                }
+                self.services.send(AppMessage::SetAgent {
+                    model: None,
+                    effort: Some(effort),
+                });
+                self.changed();
+            }
         }
     }
 
@@ -1033,6 +1336,7 @@ impl Cantrip {
     /// Opens the settings. The root query goes back into the wand.
     pub fn open_settings(&mut self) {
         self.end_session();
+        self.listening = false;
         self.close_book();
         self.cancel_theme_picker();
         self.login = self.services.login_enabled();
@@ -1370,6 +1674,51 @@ impl Cantrip {
         self.sync_field();
     }
 
+    /// A conversation with the agent: a session like a spell's, whose view the host renders.
+    fn ask(&mut self, prompt: String) {
+        self.next_session += 1;
+        let id = format!("s{}", self.next_session);
+        self.end_session();
+        self.session = Some(Session::new(id.clone(), agent_command()));
+        self.services.send(AppMessage::Ask {
+            session: id,
+            prompt,
+        });
+        self.changed();
+        self.sync_field();
+    }
+
+    /// The field's text, when it's the input of the view on top (a reply to the agent) and
+    /// there's something in it.
+    fn input_text(&self) -> Option<String> {
+        let Some(WireView::Detail { input: Some(_), .. }) = self.current_view() else {
+            return None;
+        };
+        let text = self.query().trim();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    /// Whether ↵ would send what's typed, as a reply to the view on top.
+    pub fn replying(&self) -> bool {
+        !self.actions_open && self.input_text().is_some()
+    }
+
+    /// Sends what's in the field to the view on top, which takes input, and empties it.
+    fn submit_input(&mut self, text: String) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let id = session.id.clone();
+        let depth = session.frames.len() - 1;
+        self.services.send(AppMessage::Submit {
+            session: id,
+            depth,
+            text,
+        });
+        self.put_query(String::new());
+        self.sync_field();
+    }
+
     pub fn pop_frame(&mut self) {
         let Some(session) = &mut self.session else {
             return;
@@ -1405,6 +1754,7 @@ impl Cantrip {
         self.stop_recording();
         self.book = None;
         self.settings = None;
+        self.listening = false;
         self.root_query.clear();
         self.root_selection = 0;
         self.changed();
@@ -1500,7 +1850,11 @@ impl Cantrip {
             self.reset();
         }
         if !self.visible {
-            // Whatever was typed went with the bar: it opens on an empty field.
+            // Whatever was typed went with the bar: it opens on an empty field, and the wand
+            // that was listening to it went back to sleep (unless it's mid-conversation).
+            if self.session.is_none() {
+                self.listening = false;
+            }
             self.put_query(String::new());
             self.sync_field();
         }
@@ -1561,14 +1915,18 @@ impl Cantrip {
     /// while no spell is open (or one is opening as it casts), and up whenever the panel is
     /// open or dispersing. True when the view must rebuild for it.
     pub fn animate_wand(&mut self, t: f64, tx: &mut Tx) -> bool {
-        let at_root = self.session.is_none() || self.wand.casting();
-        let shown = at_root && (self.visible && self.revealed || self.closing);
-        let fizzled = self.session.is_none() && !self.query().is_empty() && self.rows().is_empty();
+        let in_bar = self.wand_in_bar() || self.wand.casting();
+        let shown = in_bar && (self.visible && self.revealed || self.closing);
+        let fizzled = self.session.is_none()
+            && !self.listening_at_root()
+            && !self.query().is_empty()
+            && self.rows().is_empty();
         // Field by field, so the wand can be borrowed beside it.
-        let query = match (&self.picker, &self.settings, &self.book) {
-            (Some(p), _, _) => &p.query,
-            (_, Some(s), _) => &s.query,
-            (_, _, Some(b)) => &b.query,
+        let query = match (&self.session, &self.picker, &self.settings, &self.book) {
+            (Some(s), ..) => s.frames.last().map_or("", |f| f.query.as_str()),
+            (_, Some(p), _, _) => &p.query,
+            (_, _, Some(s), _) => &s.query,
+            (_, _, _, Some(b)) => &b.query,
             _ => &self.root_query,
         };
         let signals = Signals {
@@ -1578,10 +1936,43 @@ impl Cantrip {
             query,
             fizzled,
             scroll: self.scroll.get().offset,
+            channeling: self.oracle.present(),
         };
         let live = self.services.live;
         self.wand
             .frame(t, signals, || live && crate::platform::reduce_motion(), tx)
+    }
+
+    /// Brings the familiar on, moves it and sends it off on the frame clock, and writes its
+    /// answer (`views::scribe`). True when the view must rebuild: it came or went, or letters
+    /// are coming into being.
+    pub fn animate_oracle(&mut self, t: f64, tx: &mut Tx) -> bool {
+        self.clock = t;
+        let shown = self.visible && self.revealed || self.closing;
+        let live = self.services.live;
+        let doing = self.familiar();
+        let came_or_went = self.oracle.frame(
+            t,
+            doing,
+            self.theme,
+            shown,
+            || live && crate::platform::reduce_motion(),
+            tx,
+        );
+        let mut writing = false;
+        if let Some(frame) = self.session.as_mut().and_then(|s| s.frames.last_mut()) {
+            writing = frame.scribe.active(t);
+            frame.scribe.settle(t);
+        }
+        // The rune turning while it thinks.
+        writing |= self.activity() == Some(Activity::Thinking);
+        // The oracle's greeting writing itself in while it listens.
+        writing |= self.listening_at_root()
+            && crate::views::listening::writing(self.theme, self.wakes, (t - self.woke_at) as f32);
+        if writing && shown {
+            tx.wake_after(Duration::ZERO);
+        }
+        came_or_went || writing
     }
 
     /// Turns the book's leaves to `t` on the frame clock, while it's on screen. True when the
@@ -1635,12 +2026,17 @@ impl Cantrip {
             Key::Enter => self.submit(m.cmd, tx),
             Key::Command('k') if !m.shift => {
                 self.actions_open = !self.actions_open;
+                self.actions_page = AgentPage::Actions;
                 self.actions_selection = 0;
             }
             Key::Command('r') if !m.shift && self.session.is_none() => {
                 self.perform_builtin(Builtin::ReloadGrimoire, tx)
             }
             Key::Command(',') if !m.shift && self.session.is_none() => self.open_settings(),
+            // ⌫ on an empty field puts the listening wand back to sleep.
+            Key::Backspace if self.listening_at_root() && self.root_query.is_empty() => {
+                self.stop_listening()
+            }
             Key::Escape => self.escape(),
             _ => return false,
         }
@@ -1649,6 +2045,18 @@ impl Cantrip {
 
     /// ↵ runs the first action, ⌘↵ the second; with ⌘K open, the highlighted one.
     pub fn submit(&mut self, secondary: bool, tx: &mut Tx) {
+        // Listening with nothing asked, ↵ has nothing to do (⌘K has the oracle's settings).
+        if !self.actions_open && self.listening_at_root() && self.root_query.trim().is_empty() {
+            return;
+        }
+        // Over a view that takes input, ↵ sends what's typed; on an empty field it acts.
+        if !self.actions_open
+            && !secondary
+            && let Some(text) = self.input_text()
+        {
+            self.submit_input(text);
+            return;
+        }
         let actions = self.current_actions();
         let index = if self.actions_open {
             self.actions_selection
@@ -1729,15 +2137,25 @@ impl Cantrip {
     }
 
     fn escape(&mut self) {
-        if self.actions_open {
+        if self.actions_open && self.actions_page != AgentPage::Actions {
+            // From a setting's choices back to the actions.
+            self.actions_page = AgentPage::Actions;
+            self.actions_selection = 0;
+        } else if self.actions_open {
             self.actions_open = false;
         } else if self.recording().is_some() {
             self.stop_recording();
+        } else if self.input_text().is_some() {
+            // A half-written reply goes first; the view stays.
+            self.put_query(String::new());
+            self.sync_field();
         } else if self.session.is_some() {
             self.pop_frame();
         } else if !self.query().is_empty() {
             self.set_query(String::new());
             self.sync_field();
+        } else if self.listening_at_root() {
+            self.stop_listening();
         } else if self.picker.is_some() {
             self.cancel_theme_picker();
         } else if self.settings.is_some() {
@@ -1789,6 +2207,16 @@ impl Cantrip {
                 let Some(s) = self.session.as_mut().filter(|s| s.id == session) else {
                     return;
                 };
+                // The oracle's words write themselves in as they arrive, and it hops along.
+                if let (Some(frame), WireView::Detail { activity, .. }) =
+                    (s.frames.get_mut(depth), &view)
+                    && matches!(activity, Some(Activity::Speaking | Activity::Working))
+                {
+                    let grew = write_in(frame, &view, self.clock);
+                    if grew && *activity == Some(Activity::Speaking) {
+                        self.oracle.murmur();
+                    }
+                }
                 if depth < s.frames.len() {
                     s.frames[depth].view = Some(view);
                 } else if depth == s.frames.len() {
@@ -1862,6 +2290,18 @@ impl Cantrip {
                 self.daemons.remove(&daemon);
                 self.changed();
             }
+            HostMessage::Agent {
+                model,
+                effort,
+                models,
+            } => {
+                self.agent = Some(AgentInfo {
+                    model,
+                    effort,
+                    models,
+                });
+                self.changed();
+            }
             HostMessage::Error {
                 session,
                 title,
@@ -1893,6 +2333,62 @@ impl Cantrip {
                 tx,
             );
         }
+    }
+}
+
+/// Has `frame`'s scribe write in what `view` adds to what it shows: each oracle or note
+/// utterance of a transcript, or the Markdown of a view without one. True when it grew.
+fn write_in(frame: &mut Frame, view: &WireView, clock: f64) -> bool {
+    let WireView::Detail {
+        markdown: after,
+        transcript,
+        ..
+    } = view
+    else {
+        return false;
+    };
+    let (old_markdown, old_transcript): (&str, &[Utterance]) = match &frame.view {
+        Some(WireView::Detail {
+            markdown,
+            transcript,
+            ..
+        }) => (markdown, transcript),
+        _ => ("", &[]),
+    };
+    let mut grew = false;
+    if transcript.is_empty() {
+        grew = after.len() > old_markdown.len();
+        let before = old_markdown.to_string();
+        frame.scribe.arrived(0, &before, after, clock);
+        return grew;
+    }
+    let olds: Vec<String> = transcript
+        .iter()
+        .enumerate()
+        .map(|(i, u)| match old_transcript.get(i) {
+            Some(old) if old.voice == u.voice => old.markdown.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    for (i, (u, before)) in transcript.iter().zip(&olds).enumerate() {
+        if u.voice == Voice::User || before == &u.markdown {
+            continue;
+        }
+        grew |= u.markdown.len() > before.len();
+        frame.scribe.arrived(i, before, &u.markdown, clock);
+    }
+    grew
+}
+
+/// What a conversation with the agent (the wand) runs as, in place of a spell's command.
+pub fn agent_command() -> WireCommand {
+    WireCommand {
+        id: "agent".into(),
+        title: "Oracle".into(),
+        subtitle: None,
+        icon: Some("flame".into()),
+        keywords: Vec::new(),
+        mode: CommandMode::View,
     }
 }
 

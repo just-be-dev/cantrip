@@ -82,6 +82,9 @@ pub enum Mood {
     Attentive,
     /// The query matches nothing: it droops, its stars slow and dim, and it fizzles.
     Fizzled,
+    /// Holding a summoning (`!`): its tip lowered toward the familiar it called, glowing
+    /// steadily, its stars drawn wide and slow round it.
+    Channeling,
 }
 
 impl Mood {
@@ -103,6 +106,15 @@ impl Mood {
                 orbit: 1.4,
                 reach: -0.1,
                 glow: 0.15,
+                ..Stance::default()
+            },
+            Mood::Channeling => Stance {
+                swing: -0.42 + 0.04 * (t * 1.4).sin(),
+                pitch: 0.22,
+                star: 0.6 + 0.2 * (t * 2.2).sin(),
+                orbit: -0.4,
+                reach: 0.25,
+                glow: 0.35,
                 ..Stance::default()
             },
             Mood::Fizzled => Stance {
@@ -143,6 +155,11 @@ pub enum Gesture {
     Recharge,
     /// The bar closing: it spins down to a point and pops.
     Vanish,
+    /// `!`: it summons the familiar. A wind-up and a thrust down at the circle it casts, which
+    /// bursts from its tip.
+    Summon,
+    /// The familiar sent away (⌫ on an empty field): a flick back up, and the light goes down.
+    Dismiss,
 }
 
 /// Sparkles a gesture throws from the tip, `at` seconds in.
@@ -172,6 +189,8 @@ impl Gesture {
             Gesture::Poke => 1.3,
             Gesture::Recharge => 1.3,
             Gesture::Vanish => 0.55,
+            Gesture::Summon => 1.0,
+            Gesture::Dismiss => 0.8,
         }
     }
 
@@ -282,6 +301,46 @@ impl Gesture {
                     ..zero
                 }
             }
+            Gesture::Summon => {
+                // Back and up, then a thrust down and out at the circle, and settle.
+                let (pitch, swing, grow) = if a < 0.16 {
+                    let k = ease_in_out(a / 0.16);
+                    (-0.3 * k, 0.45 * k, -0.05 * k)
+                } else if a < 0.3 {
+                    let k = ease_out((a - 0.16) / 0.14);
+                    (
+                        lerp(-0.3, 0.7, k),
+                        lerp(0.45, -0.75, k),
+                        lerp(-0.05, 0.2, k),
+                    )
+                } else {
+                    let d = a - 0.3;
+                    let settle = (-d * 5.0).exp() * (d * 12.0).cos();
+                    (0.7 * settle, -0.75 * settle, 0.2 * settle)
+                };
+                Stance {
+                    pitch,
+                    swing,
+                    grow,
+                    star: 2.0 * flare(a - 0.22),
+                    orbit: 3.5 * flare(a - 0.15),
+                    reach: 0.6 * flare(a - 0.2),
+                    glow: 0.6 * flare(a - 0.2),
+                    ..zero
+                }
+            }
+            Gesture::Dismiss => {
+                let bow = (std::f32::consts::PI * (a / 0.8).clamp(0.0, 1.0)).sin();
+                Stance {
+                    turn: -0.5 * TAU * ease_in_out(a / 0.8),
+                    swing: 0.35 * bow,
+                    grow: -0.1 * bow,
+                    star: -0.6 * bow,
+                    reach: -0.5 * bow,
+                    glow: -0.4 * bow,
+                    ..zero
+                }
+            }
         }
     }
 
@@ -314,6 +373,11 @@ impl Gesture {
         const POKE: &[Puff] = &[puff(0.12, 16, [0.0, 1.0, 0.3], 1.2, 2.0, 0.09, 0.8)];
         const RECHARGE: &[Puff] = &[puff(0.5, 20, [0.0, 1.0, 0.3], 1.3, 1.8, 0.09, 0.9)];
         const VANISH: &[Puff] = &[puff(0.32, 12, [0.0, 1.0, 0.4], 1.3, 1.6, 0.08, 0.6)];
+        const SUMMON: &[Puff] = &[
+            puff(0.24, 22, [0.5, -1.0, 0.5], 0.7, 2.4, 0.1, 0.8),
+            puff(0.3, 10, [0.0, 1.0, 0.4], 1.3, 1.4, 0.07, 0.7),
+        ];
+        const DISMISS: &[Puff] = &[puff(0.2, 6, [0.2, 1.0, 0.2], 0.8, 0.8, 0.06, 0.8)];
         match self {
             Gesture::Flick { up: true } => UP,
             Gesture::Flick { up: false } => DOWN,
@@ -323,6 +387,8 @@ impl Gesture {
             Gesture::Poke => POKE,
             Gesture::Recharge => RECHARGE,
             Gesture::Vanish => VANISH,
+            Gesture::Summon => SUMMON,
+            Gesture::Dismiss => DISMISS,
             _ => &[],
         }
     }

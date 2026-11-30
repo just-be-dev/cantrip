@@ -89,6 +89,8 @@ pub struct Signals<'a> {
     pub fizzled: bool,
     /// How far the results are scrolled, in points.
     pub scroll: f32,
+    /// It's holding a summoning: the familiar it called is here (`!`).
+    pub channeling: bool,
 }
 
 struct Playing {
@@ -438,6 +440,8 @@ impl Wand {
         // The mood: the most insistent that holds.
         let mood = if ((t - self.typed_at) as f32) < ATTENTION {
             Mood::Attentive
+        } else if signals.channeling {
+            Mood::Channeling
         } else if signals.fizzled {
             Mood::Fizzled
         } else if self.hovered {
@@ -510,6 +514,7 @@ impl Wand {
                     Mood::Curious => 0.11,
                     Mood::Attentive => 0.08,
                     Mood::Fizzled => 0.32,
+                    Mood::Channeling => 0.12,
                 };
         }
 
@@ -1075,6 +1080,7 @@ mod tests {
             query,
             fizzled: false,
             scroll: 0.0,
+            channeling: false,
         }
     }
 
@@ -1237,10 +1243,10 @@ mod tests {
         wand.edited("", "c", super::Theme::Arcane);
         run(&mut wand, 2.0, 2.0, "c");
         assert!(wand.spells.active());
-        // In flight: the character is hidden.
+        // In flight: the character is already there, hot, never hidden (no typing latency).
         let spans = wand.spans("c", &p);
         assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0].color.unwrap().a, 0.0);
+        assert!(spans[0].color.unwrap().a > 0.9, "shown at once");
         assert!(wand.spells_view("c", &p).is_some());
         run(&mut wand, 2.0, 2.4, "c");
         assert_eq!(wand.mood, super::Mood::Attentive);
@@ -1264,6 +1270,26 @@ mod tests {
         }
         assert_eq!(wand.mood, super::Mood::Fizzled);
         assert!(wand.stance.swing < -0.5, "it droops: {:?}", wand.stance);
+    }
+
+    #[test]
+    fn holding_a_summoning_it_channels() {
+        let mut wand = Wand::new();
+        let mut t = 0.0;
+        while t < 2.0 {
+            let s = Signals {
+                channeling: t > 1.0,
+                ..signals("")
+            };
+            wand.advance(t, &s, || false);
+            t += 1.0 / 60.0;
+        }
+        assert_eq!(wand.mood, super::Mood::Channeling);
+        assert!(
+            wand.stance.swing < -0.2,
+            "tip lowered toward the familiar: {:?}",
+            wand.stance
+        );
     }
 
     #[test]

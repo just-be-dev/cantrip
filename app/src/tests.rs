@@ -102,6 +102,300 @@ fn typing_filters_the_root_search_and_arrows_move_the_selection() {
 }
 
 #[test]
+fn a_bang_wakes_the_wand_to_listen_instead_of_searching() {
+    let mut rt = runtime(fixtures::root);
+    type_text(&mut rt, "!");
+    assert!(rt.state.listening_at_root(), "the wand is awake");
+    assert_eq!(rt.state.field.text, "", "and the ! is gone");
+    assert_eq!(rt.state.placeholder(), "", "the oracle's greeting says it");
+    let greeting = crate::views::listening::greeting(rt.state.theme, rt.state.wakes);
+    assert!(!greeting.is_empty());
+    assert!(
+        rt.find("listening").is_some(),
+        "the results make way for it"
+    );
+    assert!(rt.state.rows().is_empty());
+    log(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert!(log(&mut rt).is_empty(), "there's nothing to ask yet");
+    assert!(rt.state.session.is_none());
+
+    type_text(&mut rt, "what's on my calendar?");
+    assert!(
+        rt.state.rows().is_empty(),
+        "no spell or app answers, even though `cal` would match some"
+    );
+    assert_eq!(rt.state.current_actions()[0].title, "Ask the Wand");
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        log(&mut rt),
+        [r#"{"type":"ask","session":"s1","prompt":"what's on my calendar?"}"#]
+    );
+    let session = rt
+        .state
+        .session
+        .as_ref()
+        .expect("a conversation is a session");
+    assert_eq!(session.command.id, "agent");
+    assert_eq!(
+        rt.state.field.text, "",
+        "its view starts with an empty field"
+    );
+
+    render(&mut rt, 0, fixtures::agent_chat_view());
+    assert!(rt.find("detail").is_some());
+    assert!(
+        rt.find("wand").is_some() && rt.find("back").is_none(),
+        "the wand stays in the bar: the conversation is with it"
+    );
+    press(&mut rt, Key::Escape);
+    assert_eq!(log(&mut rt), [r#"{"type":"close","session":"s1"}"#]);
+    assert!(rt.state.listening_at_root(), "back to the wand listening…");
+    assert_eq!(
+        rt.state.field.text, "what's on my calendar?",
+        "…with the question there to ask again"
+    );
+
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.field.text, "");
+    assert!(rt.state.listening_at_root(), "Esc empties the field first");
+    press(&mut rt, Key::Backspace);
+    assert!(
+        !rt.state.listening_at_root(),
+        "⌫ on it puts the wand to sleep"
+    );
+    assert_eq!(rt.state.placeholder(), "Cast a spell or open an app…");
+    assert!(!rt.state.rows().is_empty(), "and the search is back");
+}
+
+#[test]
+fn the_familiar_acts_out_its_conversation() {
+    use crate::views::oracle::Familiar;
+    let mut rt = runtime(fixtures::agent_chat);
+    assert_eq!(rt.state.familiar(), Some(Familiar::Working));
+    let view = |activity| match fixtures::agent_chat_view() {
+        WireView::Detail {
+            markdown,
+            metadata,
+            actions,
+            input,
+            ..
+        } => WireView::Detail {
+            markdown,
+            metadata,
+            actions,
+            input,
+            activity: Some(activity),
+            transcript: Vec::new(),
+        },
+        other => other,
+    };
+    // The app's poll drives the familiar; headless, it's driven here.
+    for i in 0..30 {
+        let t = i as f64 / 60.0;
+        rt.update(move |s, tx| {
+            s.animate_oracle(t, tx);
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.oracle.present(), "the oracle came");
+    assert!(
+        rt.find("oracle").is_some(),
+        "by its answer, at the page's corner"
+    );
+    let WireView::Detail { markdown, .. } = fixtures::agent_chat_view() else {
+        unreachable!()
+    };
+    let speaking = |text: &str| match view(Activity::Speaking) {
+        WireView::Detail {
+            metadata,
+            actions,
+            input,
+            activity,
+            ..
+        } => WireView::Detail {
+            markdown: format!("{markdown}\n\n{text}"),
+            metadata,
+            actions,
+            input,
+            activity,
+            transcript: Vec::new(),
+        },
+        other => other,
+    };
+    render(&mut rt, 0, speaking("Three"));
+    assert_eq!(rt.state.familiar(), Some(Familiar::Speaking));
+    let clock = rt.state.clock;
+    let marks = |rt: &Runtime<Cantrip>| {
+        let frame = rt.state.session.as_ref().unwrap().frames.last().unwrap();
+        let Some(WireView::Detail { markdown, .. }) = &frame.view else {
+            unreachable!()
+        };
+        frame
+            .scribe
+            .marks(&[markdown.as_str()], clock)
+            .iter()
+            .map(|m| m.ch)
+            .collect::<String>()
+    };
+    assert_eq!(marks(&rt), "Three", "what it says writes itself in");
+    render(&mut rt, 0, speaking("Three simulators"));
+    assert_eq!(marks(&rt), "Threesimulators", "and what follows after it");
+    render(&mut rt, 0, view(Activity::Idle));
+    assert_eq!(
+        rt.state.familiar(),
+        Some(Familiar::Listening),
+        "done, it listens for a reply"
+    );
+}
+
+#[test]
+fn the_footer_shows_the_model_and_cmd_k_sets_it() {
+    use crate::store::AgentPage;
+    let titles = |rt: &Runtime<Cantrip>| -> Vec<String> {
+        rt.state
+            .current_actions()
+            .into_iter()
+            .map(|a| a.title)
+            .collect()
+    };
+    let mut rt = runtime(fixtures::agent_chat);
+    assert!(rt.find("agent").is_some(), "the footer names the model");
+
+    press(&mut rt, Key::Command('k'));
+    assert_eq!(
+        titles(&rt)[titles(&rt).len() - 3..],
+        ["New Conversation", "Model: Sonnet 5.5", "Effort: High"],
+        "the oracle's own actions follow the view's"
+    );
+    // Model: its choices, the one in use highlighted.
+    let model = titles(&rt).len() - 2;
+    for _ in 0..model {
+        press(&mut rt, Key::Down);
+    }
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.actions_open && rt.state.actions_page == AgentPage::Model);
+    assert_eq!(titles(&rt)[rt.state.actions_selection], "Sonnet 5.5");
+    press(&mut rt, Key::Escape);
+    assert!(
+        rt.state.actions_open && rt.state.actions_page == AgentPage::Actions,
+        "Esc goes back to the actions"
+    );
+
+    rt.update(|s, _| s.open_agent_page(AgentPage::Model));
+    press(&mut rt, Key::Up);
+    assert_eq!(titles(&rt)[rt.state.actions_selection], "Haiku 5.5");
+    log(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        log(&mut rt),
+        [r#"{"type":"setAgent","model":"claude-haiku-5-5"}"#]
+    );
+    assert!(!rt.state.actions_open);
+    assert_eq!(rt.state.agent.as_ref().unwrap().model.name, "Haiku 5.5");
+    assert_eq!(
+        rt.state.agent.as_ref().unwrap().effort.as_deref(),
+        Some("high"),
+        "it takes the same effort, so that stays"
+    );
+
+    rt.update(|s, _| s.open_agent_page(AgentPage::Effort));
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    assert_eq!(log(&mut rt), [r#"{"type":"setAgent","effort":"xhigh"}"#]);
+
+    // The host's word is final.
+    rt.update(|s, tx| {
+        s.receive(
+            HostMessage::Agent {
+                model: WireModel {
+                    id: "claude-sonnet-4-5-20250929".into(),
+                    name: "Sonnet 4.5".into(),
+                    efforts: Vec::new(),
+                },
+                effort: None,
+                models: Vec::new(),
+            },
+            tx,
+        )
+    });
+    press(&mut rt, Key::Command('k'));
+    assert!(
+        !titles(&rt).iter().any(|t| t.starts_with("Effort")),
+        "a model that takes no effort has no Effort"
+    );
+}
+
+#[test]
+fn new_conversation_summons_the_oracle_afresh() {
+    let mut rt = runtime(fixtures::agent_chat);
+    let wakes = rt.state.wakes;
+    press(&mut rt, Key::Command('k'));
+    let at = rt
+        .state
+        .current_actions()
+        .iter()
+        .position(|a| a.title == "New Conversation")
+        .unwrap();
+    for _ in 0..at {
+        press(&mut rt, Key::Down);
+    }
+    log(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        log(&mut rt),
+        [
+            r#"{"type":"close","session":"s1"}"#,
+            r#"{"type":"agentOptions"}"#
+        ],
+        "the conversation ends, and the oracle asks what it's set to"
+    );
+    assert!(rt.state.session.is_none() && rt.state.listening_at_root());
+    assert_eq!(rt.state.wakes, wakes + 1, "with a new greeting");
+
+    log(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert!(
+        log(&mut rt).is_empty() && !rt.state.actions_open,
+        "↵ on the empty field asks nothing"
+    );
+}
+
+#[test]
+fn the_field_is_the_reply_box_of_a_conversation() {
+    let mut rt = runtime(fixtures::agent_chat);
+    assert_eq!(rt.state.placeholder(), "", "you're talking to the oracle");
+    type_text(&mut rt, "thanks ");
+    log(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        log(&mut rt),
+        [r#"{"type":"submit","session":"s1","depth":0,"text":"thanks"}"#]
+    );
+    assert_eq!(rt.state.field.text, "", "a sent reply leaves the field");
+    assert!(rt.state.session.is_some());
+
+    type_text(&mut rt, "never mind");
+    press(&mut rt, Key::Escape);
+    assert_eq!(
+        rt.state.field.text, "",
+        "Esc takes back a half-written reply…"
+    );
+    assert!(
+        rt.state.session.is_some(),
+        "…and leaves the conversation open"
+    );
+    assert!(log(&mut rt).is_empty());
+
+    // With nothing typed, ↵ is the first action again: Copy Answer.
+    press(&mut rt, Key::Enter);
+    assert!(
+        log(&mut rt).iter().all(|line| !line.contains("submit")),
+        "an empty field sends nothing"
+    );
+}
+
+#[test]
 fn enter_casts_a_spell_and_escape_walks_back_out() {
     let mut rt = runtime(fixtures::root);
     type_text(&mut rt, "hello");
@@ -406,6 +700,9 @@ fn push_actions_wait_for_the_next_view_and_escape_pops_it() {
             markdown: "# Bonjour".into(),
             metadata: Vec::new(),
             actions: Vec::new(),
+            input: None,
+            activity: None,
+            transcript: Vec::new(),
         },
     );
     assert_eq!(rt.state.session.as_ref().unwrap().frames.len(), 2);
@@ -533,8 +830,8 @@ fn the_wand_answers_the_bar() {
         "every typed character is the wand's to write"
     );
     assert!(
-        spans.iter().all(|s| s.color.unwrap().a == 0.0),
-        "and stays hidden until its spark lands"
+        spans.iter().all(|s| s.color.unwrap().a > 0.9),
+        "and shows the moment it's typed, before its spark lands: typing never waits"
     );
 
     press(&mut rt, Key::Enter);
@@ -563,8 +860,13 @@ fn typing_keeps_frames_coming_until_the_text_is_written() {
     };
     for c in ["t", "e", "s"] {
         rt.key(Key::Text(c.into()).into());
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !hidden(&rt),
+            "a key shows on the next frame, its magic after it"
+        );
         // 150 ms apart, as a person types.
-        for _ in 0..9 {
+        for _ in 0..8 {
             rt.frame(1.0 / 60.0);
             assert!(
                 rt.animating || rt.wake_deadline().is_some(),
@@ -1297,4 +1599,157 @@ fn config_boosts_put_their_results_first() {
     press_clear(&mut rt);
     type_text(&mut rt, "saf");
     assert_eq!(titles(&rt)[0], "Safari", "no rule, as before");
+}
+
+/// What streaming costs a frame, run by hand: `cargo test --release streaming_is_cheap --
+/// --ignored --nocapture`. Writing an answer in once took 46 ms a frame (a layout read per
+/// letter), and opening a long conversation the better part of a second (a highlight per
+/// letter waiting to be written); keep a frame well under a millisecond or two.
+#[test]
+#[ignore]
+fn streaming_is_cheap() {
+    use std::time::Instant;
+    // The oracle's own drawing.
+    let mut oracle = crate::views::oracle::Oracle::new();
+    let start = Instant::now();
+    let n = 60;
+    for i in 0..n {
+        oracle.bench_render(i as f64 / 60.0);
+    }
+    eprintln!("oracle render: {:?}/frame", start.elapsed() / n);
+    // Whole frames of the writing scene.
+    let mut rt = runtime(fixtures::agent_writing);
+    let start = Instant::now();
+    for i in 0..n {
+        let t = 0.4 + i as f64 / 60.0;
+        rt.update(move |s, tx| {
+            s.animate_oracle(t, tx);
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    eprintln!("writing frame: {:?}/frame", start.elapsed() / n);
+    // The same page, everything written: what a frame costs at rest.
+    let start = Instant::now();
+    for i in 0..n {
+        let t = 20.0 + i as f64 / 60.0;
+        rt.update(move |s, tx| {
+            s.animate_oracle(t, tx);
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    eprintln!("settled frame: {:?}/frame", start.elapsed() / n);
+    // Rebuilding the view alone.
+    let start = Instant::now();
+    for _ in 0..n {
+        rt.update(|s, _| s.changed());
+        rt.frame(1.0 / 60.0);
+    }
+    eprintln!("rebuilt frame: {:?}/frame", start.elapsed() / n);
+
+    // A real stream: a long conversation, the answer growing every few frames as the host
+    // sends it.
+    let mut rt = runtime(fixtures::agent_chat);
+    let WireView::Detail {
+        markdown,
+        metadata,
+        actions,
+        input,
+        mut transcript,
+        ..
+    } = fixtures::agent_chat_view()
+    else {
+        unreachable!()
+    };
+    let earlier = transcript[2].markdown.clone();
+    for _ in 0..6 {
+        transcript.insert(2, transcript[2].clone());
+        transcript[2].markdown = format!(
+            "{earlier}\n\n{}",
+            "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(8)
+        );
+    }
+    let answer = "Three simulators are **unavailable** and safe to delete: two iPhone 14 runtimes and an old iPad, about 9 GB together. ".repeat(6);
+    let mut worst = std::time::Duration::ZERO;
+    let frames = 240;
+    let start = Instant::now();
+    for i in 0..frames {
+        let t = i as f64 / 60.0;
+        if i % 3 == 0 {
+            let upto = (i / 3 * 9).min(answer.len());
+            let mut said = transcript.clone();
+            said.push(Utterance {
+                voice: Voice::Oracle,
+                markdown: answer[..answer.floor_char_boundary(upto)].to_string(),
+            });
+            let message = HostMessage::Render {
+                session: "s1".into(),
+                depth: 0,
+                view: WireView::Detail {
+                    markdown: markdown.clone(),
+                    metadata: metadata.clone(),
+                    actions: actions.clone(),
+                    input: input.clone(),
+                    activity: Some(Activity::Speaking),
+                    transcript: said,
+                },
+            };
+            let one = Instant::now();
+            rt.update(move |s, tx| s.receive(message, tx));
+            worst = worst.max(one.elapsed());
+        }
+        let one = Instant::now();
+        rt.update(move |s, tx| {
+            s.animate_oracle(t, tx);
+        });
+        rt.frame(1.0 / 60.0);
+        worst = worst.max(one.elapsed());
+    }
+    let mean = start.elapsed() / frames as u32;
+    eprintln!("streaming frame: {mean:?}/frame, worst {worst:?}");
+    assert!(
+        mean.as_millis() < 4 && worst.as_millis() < 16,
+        "streaming must stay well inside a frame"
+    );
+}
+
+/// Typing to the oracle (`cargo test --release typing_is_cheap -- --ignored --nocapture`):
+/// every frame of it, with the wand casting each letter and the oracle hearing it, while it
+/// listens and in a conversation. A key must show on the next frame.
+#[test]
+#[ignore]
+fn typing_is_cheap() {
+    use std::time::{Duration, Instant};
+    let words = "what is filling up my disk and which simulators can I delete";
+    for (name, scene) in [
+        ("listening", fixtures::listening as fn(&mut Cantrip)),
+        ("conversation", fixtures::agent_chat),
+    ] {
+        let mut rt = runtime(scene);
+        let (mut worst, mut keys, mut total) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let frames = words.len() * 4;
+        for i in 0..frames {
+            let t = 5.0 + i as f64 / 60.0;
+            let one = Instant::now();
+            if i % 4 == 0 {
+                let typed = &words[..i / 4 + 1];
+                rt.update(move |s, _| s.type_query(typed));
+            }
+            rt.update(move |s, tx| {
+                s.animate_wand(t, tx);
+                s.animate_oracle(t, tx);
+            });
+            rt.frame(1.0 / 60.0);
+            let took = one.elapsed();
+            worst = worst.max(took);
+            total += took;
+            if i % 4 == 0 {
+                keys += took;
+            }
+        }
+        eprintln!(
+            "{name}: {:?}/frame, {:?}/keystroke frame, worst {worst:?}",
+            total / frames as u32,
+            keys / (frames / 4) as u32
+        );
+    }
 }

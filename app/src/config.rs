@@ -6,7 +6,8 @@
 //!   "hotkey": "option+space",   // modifiers: cmd, option/alt, ctrl, shift
 //!   "bun": "/path/to/bun",      // optional; found automatically otherwise
 //!   "theme": "sigil",           // sigil or arcane; the one chosen in the bar wins
-//!   "boosts": { "no": "Notion" } // query -> result(s) to rank first (`fuzzy::Boosts`)
+//!   "boosts": { "no": "Notion" },// query -> result(s) to rank first (`fuzzy::Boosts`)
+//!   "agent": { … }              // the agent behind `!`; the host reads it (runtime/src/agent)
 //! }
 //! ```
 

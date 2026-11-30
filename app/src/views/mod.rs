@@ -4,24 +4,27 @@
 pub mod book;
 pub mod hud;
 pub mod intro;
+pub mod listening;
+pub mod oracle;
 pub mod outro;
 pub mod palette;
 pub mod runes;
+pub mod scribe;
 pub mod settings;
 pub mod theme;
 pub mod wand;
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use rune::{
-    Color, Cx, Cycle, El, ScrollPos, ScrollSpec, Sequence, Shadow, Spring, SystemMaterial,
-    TextStyle, Transition, Tx, Vec2, col, el, row, spacer, text, text_input,
+    Color, Cx, Cycle, El, ScrollPos, ScrollSpec, Sequence, Shadow, Shape, Spring, SystemMaterial,
+    TextStyle, Transition, Tx, Vec2, canvas, col, el, row, spacer, text, text_input,
 };
 use rune_kit::markdown::{Markdown, MarkdownStyle};
 
 use crate::icons::{self, Icon};
-use crate::protocol::{ToastStyle, WireMetadata, WireView};
-use crate::store::{Cantrip, Row, ScrollWatch, row_key};
+use crate::protocol::{Activity, ToastStyle, Utterance, Voice, WireMetadata, WireView};
+use crate::store::{AgentPage, Cantrip, Row, ScrollWatch, row_key};
 use intro::Intro;
 use outro::Outro;
 use palette::Palette;
@@ -117,10 +120,15 @@ pub fn view(s: &Cantrip, cx: &mut Cx<Cantrip>) -> El {
     {
         root = root.child(hero);
     }
-    if s.session.is_none()
+    if s.wand_in_bar()
         && let Some(spells) = s.wand.spells_view(&s.field.text, &p)
     {
         root = root.child(spells);
+    }
+    if s.oracle.present()
+        && let Some(oracle) = oracle_layer(s, cx, look)
+    {
+        root = root.child(oracle);
     }
     if s.closing {
         root = root.child(match s.theme {
@@ -134,6 +142,39 @@ pub fn view(s: &Cantrip, cx: &mut Cx<Cantrip>) -> El {
         });
     }
     root
+}
+
+/// The familiar, over the panel where it belongs: in the summoning circle while it listens, at
+/// the page's corner by its answer in a conversation. It glides between them, and stays where
+/// it was as it fades if its place goes first.
+fn oracle_layer(s: &Cantrip, cx: &Cx<Cantrip>, look: Look) -> Option<El> {
+    let place = if s.listening_at_root() {
+        cx.layout("circle")
+            .map(|[x, y, w, h]| [x + w / 2.0, y + h / 2.0 - 4.0])
+    } else if s.activity().is_some() {
+        cx.layout("detail").map(|[x, y, w, h]| {
+            [
+                x + w - oracle::CANVAS / 2.0 - 6.0,
+                y + h - oracle::CANVAS / 2.0 - 4.0,
+            ]
+        })
+    } else {
+        None
+    };
+    if place.is_some() {
+        s.oracle_at.set(place);
+    }
+    let [x, y] = place.or(s.oracle_at.get())?;
+    let half = oracle::CANVAS / 2.0;
+    Some(
+        el().key("oracle")
+            .pin(Some(x - half), Some(y - half), None, None)
+            .size(oracle::CANVAS, oracle::CANVAS)
+            .inert()
+            .a11y_hidden()
+            .motion(Spring::new(0.55, 0.2))
+            .child(s.oracle.view(look.scale)),
+    )
 }
 
 fn panel(s: &Cantrip, look: Look) -> El {
@@ -342,7 +383,8 @@ fn orb(size: f32, look: Look) -> El {
 fn search_bar(s: &Cantrip, look: Look) -> El {
     let p = look.p;
     // Mid-cast, the wand holds its place a moment before the spell's back button takes it.
-    let leading = if s.session.is_some() && !s.wand.casting() {
+    // The wand stays when the view acts through it (the agent's conversation is the wand's).
+    let leading = if !s.wand_in_bar() && !s.wand.casting() {
         orb(LEADING, look)
             .key("back")
             .role("button")
@@ -372,7 +414,7 @@ fn search_bar(s: &Cantrip, look: Look) -> El {
         }
     };
     // The wand writes the query: characters are hidden until its spark lands, then glow.
-    let spans = if s.session.is_none() {
+    let spans = if s.wand_in_bar() {
         s.wand.spans(&s.field.text, &p)
     } else {
         Vec::new()
@@ -394,7 +436,7 @@ fn search_bar(s: &Cantrip, look: Look) -> El {
         // When deleting empties the query, the placeholder waits for the text to fade.
         .placeholder(
             s.placeholder(),
-            if s.session.is_none() {
+            if s.wand_in_bar() {
                 p.faint.alpha(p.faint.a * s.wand.placeholder_alpha())
             } else {
                 p.faint
@@ -455,12 +497,18 @@ fn content(s: &Cantrip, look: Look) -> El {
     let body = if let Some((title, message)) = s.session.as_ref().and_then(|s| s.error.as_ref()) {
         error_view(title, message, look)
     } else if let Some(WireView::Detail {
-        markdown, metadata, ..
+        markdown,
+        metadata,
+        input,
+        transcript,
+        ..
     }) = s.current_view()
     {
-        detail_view(markdown, metadata, look)
+        detail_view(s, markdown, transcript, metadata, input.is_some(), look)
     } else if s.session.is_some() && s.current_view().is_none() {
         el()
+    } else if s.listening_at_root() {
+        listening::view(s.theme, s.wakes, (s.clock - s.woke_at) as f32, look)
     } else if s.session.is_none() && s.picker.is_none() && s.settings.is_none() && s.book.is_some()
     {
         book::view(s, look)
@@ -716,25 +764,226 @@ fn row_view(
     }
 }
 
-fn detail_view(markdown: &str, metadata: &[WireMetadata], look: Look) -> El {
-    let p = look.p;
-    let style = MarkdownStyle::neutral(true)
+/// Markdown as the bar sets it.
+fn markdown_style(p: Palette) -> MarkdownStyle {
+    MarkdownStyle::neutral(true)
+        .text(p.text)
         .inline_code_bg(p.glow.alpha(0.16))
-        .code_block(Color::BLACK.alpha(0.28), Color::WHITE.alpha(0.07));
+        .code_block(Color::BLACK.alpha(0.28), Color::WHITE.alpha(0.07))
+}
+
+/// Utterance `i` of a conversation, in its voice. The user's words stand under a rule (after
+/// the first, the exchange before them closes with a hairline), set plainly. A note of what the
+/// oracle did is small and quiet. The oracle's own words are set in its face (`oracle_voice`)
+/// over a soft copy of themselves, blurred, that gives off a steady glow.
+fn utterance(i: usize, u: &Utterance, marks: &[scribe::Mark], look: Look) -> El {
+    let p = look.p;
+    let theme = p.theme;
+    let key = format!("utterance-{i}");
+    match u.voice {
+        Voice::User => {
+            // What you said, as you wrote it in the bar: in the field's face, a little smaller
+            // and quieter. An exchange before it closes with a glowing hairline.
+            let face = TextStyle {
+                size: p.query_style().size - 4.0,
+                line_height: 24.0,
+                ..p.query_style()
+            };
+            let words = Markdown::new(u.markdown.as_str())
+                .selectable(true)
+                .render(&markdown_style(p).text(p.text.alpha(0.72)).body_font(face));
+            let mut block = col().key(key).w_full().gap(16.0);
+            if i > 0 {
+                block = block.child(
+                    el().w_full()
+                        .h(1.0)
+                        .mt(10.0)
+                        .opacity(0.6)
+                        .linear_gradient(FRAC_PI_2, p.rule()),
+                );
+            }
+            block.child(words)
+        }
+        Voice::Note => {
+            let muted = p.muted;
+            let style = markdown_style(p).text(muted).body_font(font(12.5, 450.0));
+            col().key(key).w_full().child(
+                Markdown::new(u.markdown.as_str())
+                    .selectable(true)
+                    .highlights(scribe::highlights(marks, i, theme, muted, false))
+                    .render(&style),
+            )
+        }
+        Voice::Oracle => {
+            let (face, light) = theme.oracle_voice();
+            let style = markdown_style(p).body_font(face);
+            let glow_style = markdown_style(p)
+                .body_font(face)
+                .text(light)
+                .inline_code_bg(Color::TRANSPARENT);
+            let glow = Markdown::new(u.markdown.as_str())
+                .highlights(scribe::highlights(marks, i, theme, light, true))
+                .render(&glow_style);
+            el().key(key)
+                .w_full()
+                .child(
+                    // Blurred once and kept (`cache`): drawn again only when its words change, not
+                    // on every frame something else on screen moves.
+                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .inert()
+                        .a11y_hidden()
+                        .cache()
+                        .child(el().w_full().blur(2.6).opacity(GLOW).child(glow)),
+                )
+                .child(
+                    Markdown::new(u.markdown.as_str())
+                        .selectable(true)
+                        .highlights(scribe::highlights(marks, i, theme, p.text, false))
+                        .render(&style),
+                )
+        }
+    }
+}
+
+/// A rune turning slowly in a faint ring, a light going round it, where the oracle's words will
+/// come while it thinks (Arcane: a star). Drawn from the frame clock, so the view rebuilds each
+/// frame it shows (`Cantrip::animate_oracle`).
+fn pondering(t: f64, look: Look) -> El {
+    let p = look.p;
+    let size = 34.0;
+    let c = [size / 2.0, size / 2.0];
+    let t = t as f32;
+    let pulse = 0.7 + 0.3 * (t * 2.6).sin();
+    let circle = |r: f32, n: usize| -> Vec<[f32; 2]> {
+        (0..=n)
+            .map(|i| {
+                let a = i as f32 / n as f32 * TAU;
+                [c[0] + r * a.cos(), c[1] + r * a.sin()]
+            })
+            .collect()
+    };
+    let mut shape = Shape::new().stroke(circle(14.0, 48), 1.0, p.glow.alpha(0.2));
+    let orbit = -t * 2.4;
+    let dot = [c[0] + 14.0 * orbit.cos(), c[1] + 14.0 * orbit.sin()];
+    shape = shape.fill(
+        (0..12)
+            .map(|i| {
+                let a = i as f32 / 12.0 * TAU;
+                [dot[0] + 1.8 * a.cos(), dot[1] + 1.8 * a.sin()]
+            })
+            .collect::<Vec<_>>(),
+        p.glow.mix(Color::WHITE, 0.4).alpha(0.9),
+    );
+    let angle = t * 1.4;
+    match p.theme {
+        Theme::Sigil => {
+            // Turning, and every so often becoming another rune.
+            let index = ((t / 1.1) as usize * 5 + 3) % runes::GLYPHS.len();
+            let lines = runes::strokes(index, c, 15.0, angle);
+            for line in &lines {
+                shape = shape.stroke(line.clone(), 3.6, p.glow.alpha(0.3 * pulse));
+            }
+            for line in lines {
+                shape = shape.stroke(line, 1.3, p.glow.mix(Color::WHITE, 0.25).alpha(pulse));
+            }
+        }
+        Theme::Arcane => {
+            let star: Vec<[f32; 2]> = (0..8)
+                .map(|i| {
+                    let a = angle + i as f32 / 8.0 * TAU;
+                    let r = if i % 2 == 0 { 9.0 } else { 2.6 };
+                    [c[0] + r * a.cos(), c[1] + r * a.sin()]
+                })
+                .collect();
+            shape = shape
+                .fill(circle(7.0, 24), p.glow.alpha(0.22 * pulse))
+                .fill(star, p.glow2.mix(Color::WHITE, 0.35).alpha(pulse));
+        }
+    }
+    el().key("pondering")
+        .size(size, size)
+        .a11y_hidden()
+        .inert()
+        .child(canvas(shape).size(size, size))
+}
+
+/// How strong the light on the oracle's words is: there, never strong.
+const GLOW: f32 = 0.55;
+
+/// A spell's markdown. One that takes input (a conversation) keeps to its bottom as it grows.
+/// With the familiar here, its answer writes itself in (`scribe`), and the page leaves room at
+/// its side for the familiar.
+fn detail_view(
+    s: &Cantrip,
+    markdown: &str,
+    transcript: &[Utterance],
+    metadata: &[WireMetadata],
+    chat: bool,
+    look: Look,
+) -> El {
+    let p = look.p;
+    let style = markdown_style(p);
+    let sources: Vec<&str> = if transcript.is_empty() {
+        vec![markdown]
+    } else {
+        transcript.iter().map(|u| u.markdown.as_str()).collect()
+    };
+    let marks = match s.session.as_ref().and_then(|s| s.frames.last()) {
+        Some(frame) => frame.scribe.marks(&sources, s.clock),
+        None => Vec::new(),
+    };
+    let familiar = s.activity().is_some();
+    let mut page = col()
+        .key("detail-body")
+        .w_full()
+        .pl(24.0)
+        .pr(if familiar {
+            oracle::CANVAS + 12.0
+        } else {
+            24.0
+        })
+        .py(20.0);
+    page = if transcript.is_empty() {
+        page.child(
+            Markdown::new(markdown)
+                .selectable(true)
+                .highlights(scribe::highlights(&marks, 0, p.theme, p.text, false))
+                .render(&style),
+        )
+    } else {
+        // Each utterance is built again only when it changes or is being written in: a long
+        // conversation costs a frame no more than its latest words do.
+        let thinking = s.activity() == Some(Activity::Thinking);
+        page.gap(14.0)
+            .children(transcript.iter().enumerate().map(|(i, u)| {
+                let writing: Vec<_> = marks.iter().filter(|m| m.source == i).collect();
+                let version = (
+                    u.voice as u8,
+                    &u.markdown,
+                    p.theme.id(),
+                    // While it's being written, every frame differs.
+                    (!writing.is_empty()).then_some(s.clock.to_bits()),
+                );
+                rune::memo(format!("utterance-{i}"), version, || {
+                    utterance(i, u, &marks, look)
+                })
+            }))
+            // While it thinks, a rune turns where its words will come.
+            .children(thinking.then(|| pondering(s.clock, look)))
+    };
+    if !marks.is_empty()
+        && let Some(frame) = s.session.as_ref().and_then(|s| s.frames.last())
+        && let Some([x, y, w, h]) = rune::memo::layout("detail-body")
+        && let Some(overlay) = scribe::overlay(&frame.scribe, &marks, [x, y], [w, h], &p)
+    {
+        page = page.child(overlay);
+    }
     let body = col()
         .key("detail-scroll")
         .grow(1.0)
         .h_full()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(
-            col()
-                .w_full()
-                .px(24.0)
-                .py(20.0)
-                .child(Markdown::new(markdown).selectable(true).render(&style)),
-        );
+        .scroll(ScrollSpec { stick_bottom: chat })
+        .child(page);
     let mut detail = row().key("detail").w_full().h_full().child(body);
     if !metadata.is_empty() {
         let mut items = col().w_full().padding(18.0).gap(16.0);
@@ -835,6 +1084,36 @@ fn footer_title(key: &str, icon: &Icon, title: &str, look: Look) -> El {
         )
 }
 
+/// While the oracle is here, what it's set to (where a spell's name would be): its model, and
+/// the effort it's asked for. A click opens ⌘K on its models.
+fn agent_footer(agent: &crate::store::AgentInfo, look: Look) -> El {
+    let p = look.p;
+    let mut line = row()
+        .key("agent")
+        .role("button")
+        .label(format!("Model: {}", agent.model.name))
+        .h(24.0)
+        .px(6.0)
+        .gap(7.0)
+        .center_y()
+        .radius(6.0)
+        .hover(Color::WHITE.alpha(0.05))
+        .on_press(|s: &mut Cantrip| s.open_agent_page(AgentPage::Model))
+        .child(
+            text(agent.model.name.clone())
+                .font(font(12.0, 600.0))
+                .color(p.muted),
+        );
+    if let Some(effort) = &agent.effort {
+        line = line.child(
+            text(format!("·  {} effort", crate::store::effort_label(effort)))
+                .font(font(12.0, 450.0))
+                .color(p.faint),
+        );
+    }
+    line
+}
+
 fn footer(s: &Cantrip, look: Look) -> El {
     let p = look.p;
     let leading = if let Some(toast) = &s.toast {
@@ -878,6 +1157,10 @@ fn footer(s: &Cantrip, look: Look) -> El {
             );
         }
         line
+    } else if let Some(agent) = s.agent.as_ref().filter(|_| s.familiar().is_some()) {
+        agent_footer(agent, look)
+    } else if s.listening_at_root() {
+        footer_title("spell", &Icon::parse(Some("flame")), "Oracle", look)
     } else if let Some(session) = &s.session {
         footer_title(
             "spell",
@@ -937,9 +1220,24 @@ fn footer(s: &Cantrip, look: Look) -> El {
             look,
         )));
     }
-    if let Some(primary) = s.current_actions().first() {
+    // With a reply typed into a conversation, ↵ sends it (`Cantrip::submit`).
+    // Listening, ⌫ on the empty field puts the wand back to sleep.
+    let primary = if s.replying() {
+        Some(("Send Reply".to_string(), "↵"))
+    } else if s.listening_at_root() && s.query().is_empty() {
+        Some(("Back to Spells".to_string(), "⌫"))
+    } else {
+        // With ⌘K open, ↵ runs the highlighted one.
+        let at = if s.actions_open {
+            s.actions_selection
+        } else {
+            0
+        };
+        s.current_actions().get(at).map(|a| (a.title.clone(), "↵"))
+    };
+    if let Some((primary, key)) = primary {
         bar = bar
-            .child(key_hint("primary-hint", &primary.title, &["↵"], look))
+            .child(key_hint("primary-hint", &primary, &[key], look))
             .child(el().w(1.0).h(16.0).fill(Color::WHITE.alpha(0.08)));
     }
     col().w_full().child(rule).child(bar.child(key_hint(
@@ -989,12 +1287,18 @@ fn key_hint(key: &str, title: &str, keys: &[&str], look: Look) -> El {
 fn action_panel(s: &Cantrip, look: Look) -> El {
     let p = look.p;
     let actions = s.current_actions();
+    let page = s.actions_page;
+    let heading = match page {
+        AgentPage::Actions => "Actions",
+        AgentPage::Model => "Model",
+        AgentPage::Effort => "Effort",
+    };
     let mut list = col().gap(2.0).child(
         row()
             .h(24.0)
             .px(8.0)
             .center_y()
-            .child(eyebrow("Actions", look)),
+            .child(eyebrow(heading, look)),
     );
     if actions.is_empty() {
         list = list.child(
@@ -1006,9 +1310,12 @@ fn action_panel(s: &Cantrip, look: Look) -> El {
     }
     for (i, action) in actions.iter().enumerate() {
         let selected = i == s.actions_selection;
-        let keys: &[&str] = match i {
-            0 => &["↵"],
-            1 => &["⌘", "↵"],
+        // A setting's choices: ↵ picks the highlighted one.
+        let keys: &[&str] = match (page, i) {
+            (AgentPage::Actions, 0) => &["↵"],
+            (AgentPage::Actions, 1) => &["⌘", "↵"],
+            (AgentPage::Actions, _) => &[],
+            _ if selected => &["↵"],
             _ => &[],
         };
         let chosen = action.clone();
@@ -1024,12 +1331,16 @@ fn action_panel(s: &Cantrip, look: Look) -> El {
             .continuous_corners()
             .hover(Color::WHITE.alpha(0.04))
             .on_press_tx(move |s: &mut Cantrip, tx: &mut Tx| s.perform(chosen.clone(), tx))
-            .child(icons::view(
-                &Icon::parse(Some(action.icon.as_deref().unwrap_or("circle"))),
-                16.0,
-                if selected { p.text } else { p.muted },
-                look.scale,
-            ))
+            // An empty icon keeps its place: a setting's choices other than the one ticked.
+            .child(match action.icon.as_deref() {
+                Some("") => el().size(16.0, 16.0),
+                icon => icons::view(
+                    &Icon::parse(Some(icon.unwrap_or("circle"))),
+                    16.0,
+                    if selected { p.text } else { p.muted },
+                    look.scale,
+                ),
+            })
             .child(
                 text(action.title.clone())
                     .font(font(13.0, if selected { 600.0 } else { 500.0 }))

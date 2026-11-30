@@ -96,7 +96,51 @@ pub enum WireView {
         metadata: Vec<WireMetadata>,
         #[serde(default)]
         actions: Vec<WireAction>,
+        /// The field is this view's input (a chat's reply box): ↵ with text in it sends
+        /// `AppMessage::Submit`, and the view keeps to its bottom as it grows.
+        #[serde(default)]
+        input: Option<WireInput>,
+        /// What its work is doing. A view with one has the wand summon its oracle, which acts it
+        /// out (`views::oracle`), and what it says while speaking writes itself in.
+        #[serde(default)]
+        activity: Option<Activity>,
+        /// A conversation, drawn in place of `markdown` (which stays what copying gets).
+        #[serde(default)]
+        transcript: Vec<Utterance>,
     },
+}
+
+/// One turn of a conversation (`WireView::Detail::transcript`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Utterance {
+    pub voice: Voice,
+    pub markdown: String,
+}
+
+/// Who's speaking: the user, the oracle (in its own voice and glow), or a note of what it did.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Voice {
+    User,
+    Oracle,
+    Note,
+}
+
+/// What a view's work is doing, for the oracle the wand summons to act out.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Activity {
+    Idle,
+    Thinking,
+    Working,
+    Speaking,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct WireInput {
+    #[serde(default)]
+    pub placeholder: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -218,6 +262,19 @@ pub struct WireStatusItem {
     pub hide_left: bool,
 }
 
+/// A model the agent can be set to.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WireModel {
+    /// The provider's id for it, which `setAgent` takes.
+    pub id: String,
+    /// For showing: "Sonnet 5.5".
+    pub name: String,
+    /// The efforts it takes (`low` … `max`), weakest first; none when it has no such setting.
+    #[serde(default)]
+    pub efforts: Vec<String>,
+}
+
 /// Host → app.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -279,6 +336,16 @@ pub enum HostMessage {
     StatusRemoved {
         daemon: String,
     },
+    /// What the agent is set to and could be (answering `agentOptions` and `setAgent`): its
+    /// model, the effort it's asked for (none when the model takes none), and the models to
+    /// choose from.
+    Agent {
+        model: WireModel,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        models: Vec<WireModel>,
+    },
 }
 
 /// App → host.
@@ -319,6 +386,26 @@ pub enum AppMessage {
     SetEnabled {
         entry: String,
         enabled: bool,
+    },
+    /// `!` and a request in the root search: a conversation with the agent, as `session`.
+    Ask {
+        session: String,
+        prompt: String,
+    },
+    /// ↵ with `text` in the field, over a detail view that takes input.
+    Submit {
+        session: String,
+        depth: usize,
+        text: String,
+    },
+    /// The oracle was summoned: what's the agent set to, and what could it be? (`Agent`)
+    AgentOptions,
+    /// Set the agent's model or effort (⌘K): saved, and taken up from the next message.
+    SetAgent {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
 }
 
@@ -437,6 +524,33 @@ mod tests {
     }
 
     #[test]
+    fn decodes_what_the_agent_is_set_to() {
+        let message = decode(
+            r#"{"type":"agent","model":{"id":"claude-sonnet-5-5","name":"Sonnet 5.5","efforts":["low","high"]},"effort":"high","models":[{"id":"gpt-5","name":"gpt-5","efforts":[]}]}"#,
+        );
+        let HostMessage::Agent {
+            model,
+            effort,
+            models,
+        } = message
+        else {
+            panic!("{message:?}")
+        };
+        assert_eq!(model.name, "Sonnet 5.5");
+        assert_eq!(model.efforts, ["low", "high"]);
+        assert_eq!(effort.as_deref(), Some("high"));
+        assert_eq!(models[0].id, "gpt-5");
+        // No effort: the model takes none.
+        let message =
+            decode(r#"{"type":"agent","model":{"id":"m","name":"m","efforts":[]},"models":[]}"#);
+        assert!(matches!(message, HostMessage::Agent { effort: None, .. }));
+        assert_eq!(
+            AppMessage::AgentOptions.line(),
+            "{\"type\":\"agentOptions\"}\n"
+        );
+    }
+
+    #[test]
     fn decodes_the_small_messages() {
         assert_eq!(decode(r#"{"type":"hide"}"#), HostMessage::Hide);
         assert_eq!(
@@ -455,6 +569,23 @@ mod tests {
     #[test]
     fn encodes_app_messages_as_the_host_reads_them() {
         assert_eq!(AppMessage::Reload.line(), "{\"type\":\"reload\"}\n");
+        assert_eq!(
+            AppMessage::Ask {
+                session: "s1".into(),
+                prompt: "hi".into()
+            }
+            .line(),
+            "{\"type\":\"ask\",\"session\":\"s1\",\"prompt\":\"hi\"}\n"
+        );
+        assert_eq!(
+            AppMessage::Submit {
+                session: "s1".into(),
+                depth: 0,
+                text: "more".into()
+            }
+            .line(),
+            "{\"type\":\"submit\",\"session\":\"s1\",\"depth\":0,\"text\":\"more\"}\n"
+        );
         assert_eq!(
             AppMessage::MenuOpened { daemon: "d".into() }.line(),
             "{\"type\":\"menuOpened\",\"daemon\":\"d\"}\n"

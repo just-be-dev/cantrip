@@ -216,8 +216,8 @@ pub struct Spot {
     pub style: TextStyle,
 }
 
-/// A just-written letter's rune and the letter dissolving out of it, `v` seconds after its orb
-/// landed: the rune blooms open, holds, then blurs away as the letter sharpens in.
+/// A just-written letter's rune, `v` seconds after its orb landed on the letter (already
+/// there: typing never waits for it): the rune blooms open over it, holds, then blurs away.
 pub fn arriving(at: &Spot, v: f32, p: &Palette) -> Vec<El> {
     let mut out = Vec::new();
     if !(0.0..HOLD + DISSOLVE).contains(&v) {
@@ -226,27 +226,20 @@ pub fn arriving(at: &Spot, v: f32, p: &Palette) -> Vec<El> {
     let gold = p.glow.mix(Color::WHITE, 0.15);
     let enter = smoothstep(0.0, 0.06, v);
     let d = ((v - HOLD) / DISSOLVE).clamp(0.0, 1.0);
-    let scale = lerp(0.6, 1.0, ease_out(v / 0.06)) + 0.15 * d;
+    let scale = lerp(0.6, 1.0, ease_out(v / 0.06)) + 0.25 * d;
     let blur = 3.0 * (1.0 - enter) + 5.0 * d;
     out.push(rune(
         at.c,
         at.center,
         scale,
-        gold.alpha(enter * (1.0 - d)),
+        gold.alpha(RUNE_OVER * enter * (1.0 - d)),
         blur,
     ));
-    if d > 0.0 {
-        out.push(letter(
-            at.c,
-            at.left,
-            at.top,
-            at.style,
-            gold.alpha(d),
-            6.0 * (1.0 - d),
-        ));
-    }
     out
 }
+
+/// How strongly an arriving rune shows over its letter.
+const RUNE_OVER: f32 = 0.7;
 
 /// A deleted letter, `a` seconds into its leaving: still itself before 0; turning back into
 /// its rune; then the rune drawn into the wand at `tip`, accelerating and shrinking.

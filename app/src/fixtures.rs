@@ -34,6 +34,17 @@ pub const SCENES: &[Scene] = &[
     ("detail", detail),
     ("loading", loading),
     ("error", error),
+    ("listening", listening),
+    ("listening-arcane", listening_arcane),
+    ("agent", agent),
+    ("agent-chat", agent_chat),
+    ("agent-thinking", agent_thinking),
+    ("agent-actions", agent_actions),
+    ("agent-models", agent_models),
+    ("agent-effort", agent_effort),
+    ("agent-thinking-arcane", agent_thinking_arcane),
+    ("agent-writing", agent_writing),
+    ("agent-writing-arcane", agent_writing_arcane),
 ];
 
 fn command(
@@ -493,6 +504,9 @@ fn detail(s: &mut Cantrip) {
             WireMetadata { label: "Speakers".into(), value: "321 million".into() },
         ],
         actions: vec![action("copy", "Copy Greeting", "doc.on.doc", ActionKind::Copy, Some("Bonjour"))],
+        input: None,
+        activity: None,
+        transcript: Vec::new(),
     };
     if let Some(session) = &mut s.session {
         session.frames.push(Frame {
@@ -506,6 +520,203 @@ fn detail(s: &mut Cantrip) {
 
 fn loading(s: &mut Cantrip) {
     session(s, None);
+}
+
+/// `!` in the root search: the wand wakes to listen (it's the agent), and the `!` is gone.
+pub fn listening(s: &mut Cantrip) {
+    root(s);
+    s.type_query("!");
+    agent_settings(s);
+}
+
+/// What the host says the agent is set to (`HostMessage::Agent`), as it would on summoning.
+pub fn agent_settings(s: &mut Cantrip) {
+    let all = ["low", "medium", "high", "xhigh", "max"]
+        .map(String::from)
+        .to_vec();
+    let model = |id: &str, name: &str, efforts: &[String]| WireModel {
+        id: id.into(),
+        name: name.into(),
+        efforts: efforts.to_vec(),
+    };
+    let models = vec![
+        model("claude-fable-5-2", "Fable 5.2", &all),
+        model("claude-haiku-5-5", "Haiku 5.5", &all),
+        model("claude-sonnet-5-5", "Sonnet 5.5", &all),
+        model("claude-opus-5-5", "Opus 5.5", &all),
+        model("claude-sonnet-4-5-20250929", "Sonnet 4.5", &[]),
+    ];
+    s.agent = Some(crate::store::AgentInfo {
+        model: models[2].clone(),
+        effort: Some("high".into()),
+        models,
+    });
+    s.changed();
+}
+
+/// The listening wand, asked something.
+pub fn agent(s: &mut Cantrip) {
+    listening(s);
+    s.type_query("what's filling up my disk?");
+}
+
+/// A conversation with the agent as the host renders it (`Conversation.ts`): an answered
+/// question, and a reply whose turn is running a tool.
+pub fn agent_chat_view() -> WireView {
+    let said = |voice, markdown: &str| Utterance {
+        voice,
+        markdown: markdown.into(),
+    };
+    let transcript = vec![
+        said(Voice::User, "what's filling up my disk?"),
+        said(
+            Voice::Note,
+            "✓ **bash** `du -sh ~/* 2>/dev/null | sort -rh | head -5`",
+        ),
+        said(
+            Voice::Oracle,
+            "Mostly **Library** (182 GB), and in it Xcode's simulators:\n\n| Folder | Size |\n| --- | --- |\n| `~/Library` | 182 GB |\n| `~/Movies` | 41 GB |\n| `~/Downloads` | 12 GB |",
+        ),
+        said(Voice::User, "which simulators can I delete?"),
+        said(
+            Voice::Note,
+            "… **bash** `xcrun simctl list devices unavailable`",
+        ),
+    ];
+    let markdown = transcript
+        .iter()
+        .map(|u| match u.voice {
+            Voice::User => format!("> {}", u.markdown),
+            _ => u.markdown.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    WireView::Detail {
+        markdown,
+        metadata: Vec::new(),
+        actions: vec![
+            action(
+                "0",
+                "Copy Answer",
+                "doc.on.doc",
+                ActionKind::Copy,
+                Some("Mostly Library"),
+            ),
+            action(
+                "1",
+                "Copy Conversation",
+                "text.bubble",
+                ActionKind::Copy,
+                Some("…"),
+            ),
+            action("2", "Stop", "stop.circle", ActionKind::Callback, None),
+        ],
+        input: Some(WireInput {
+            placeholder: Some("Reply when it's done…".into()),
+        }),
+        activity: Some(Activity::Working),
+        transcript,
+    }
+}
+
+/// The familiar's answer writing itself in: what it says comes into being from 0.4 s on
+/// (render with `--at` past that).
+pub fn agent_writing(s: &mut Cantrip) {
+    agent_chat(s);
+    let WireView::Detail {
+        markdown,
+        metadata,
+        actions,
+        input,
+        mut transcript,
+        ..
+    } = agent_chat_view()
+    else {
+        return;
+    };
+    let answer = "Three simulators are **unavailable** and safe to delete: two iPhone 14 runtimes and an old iPad, about 9 GB together.";
+    if let Some(note) = transcript.last_mut() {
+        note.markdown = note.markdown.replace("… **bash**", "✓ **bash**");
+    }
+    transcript.push(Utterance {
+        voice: Voice::Oracle,
+        markdown: answer.into(),
+    });
+    if let Some(frame) = s.session.as_mut().and_then(|s| s.frames.last_mut()) {
+        frame.scribe.arrived(transcript.len() - 1, "", answer, 0.4);
+        frame.view = Some(WireView::Detail {
+            markdown: format!("{markdown}\n\n{answer}"),
+            metadata,
+            actions,
+            input,
+            activity: Some(Activity::Speaking),
+            transcript,
+        });
+    }
+    s.changed();
+}
+
+/// A reply just sent: the oracle thinks, a rune turning where its words will come.
+fn agent_thinking(s: &mut Cantrip) {
+    agent_chat(s);
+    if let Some(frame) = s.session.as_mut().and_then(|s| s.frames.last_mut())
+        && let Some(WireView::Detail {
+            transcript,
+            activity,
+            ..
+        }) = &mut frame.view
+    {
+        transcript.pop();
+        *activity = Some(Activity::Thinking);
+    }
+    s.changed();
+}
+
+fn agent_thinking_arcane(s: &mut Cantrip) {
+    agent_thinking(s);
+    s.set_theme(crate::views::theme::Theme::Arcane);
+}
+
+fn agent_writing_arcane(s: &mut Cantrip) {
+    agent_writing(s);
+    s.set_theme(crate::views::theme::Theme::Arcane);
+}
+
+fn listening_arcane(s: &mut Cantrip) {
+    root_arcane(s);
+    s.type_query("!");
+}
+
+pub fn agent_chat(s: &mut Cantrip) {
+    root(s);
+    let mut session = Session::new("s1".into(), crate::store::agent_command());
+    session.frames = vec![Frame {
+        view: Some(agent_chat_view()),
+        ..Frame::default()
+    }];
+    session.host_loading = true;
+    s.session = Some(session);
+    agent_settings(s);
+    s.changed();
+    s.type_query("");
+}
+
+/// ⌘K in a conversation: the oracle's actions after the view's.
+fn agent_actions(s: &mut Cantrip) {
+    agent_chat(s);
+    s.actions_open = true;
+}
+
+/// ⌘K → Model: the models to choose from, the one in use ticked.
+fn agent_models(s: &mut Cantrip) {
+    agent_chat(s);
+    s.open_agent_page(crate::store::AgentPage::Model);
+}
+
+fn agent_effort(s: &mut Cantrip) {
+    agent_chat(s);
+    s.open_agent_page(crate::store::AgentPage::Effort);
+    s.set_theme(crate::views::theme::Theme::Arcane);
 }
 
 fn error(s: &mut Cantrip) {

@@ -48,7 +48,8 @@ pub fn spec() -> AppSpec<Cantrip> {
         poll: Some(|s, t, tx| {
             let wand = s.animate_wand(t, tx);
             let book = s.animate_book(t, tx);
-            s.tick(Instant::now()) || wand || book
+            let oracle = s.animate_oracle(t, tx);
+            s.tick(Instant::now()) || wand || book || oracle
         }),
         on_key: Some(on_key),
         ..AppSpec::new(

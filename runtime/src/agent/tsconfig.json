@@ -1,0 +1,11 @@
+{
+  // The agent imports tardie, which ships TypeScript sources written without these two
+  // settings, so it's checked on its own (runtime/tsconfig.json leaves this folder out).
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "verbatimModuleSyntax": false,
+    "noImplicitOverride": false
+  },
+  "include": ["."],
+  "exclude": []
+}

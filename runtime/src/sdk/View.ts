@@ -69,6 +69,43 @@ export interface Detail {
   readonly markdown: string
   readonly metadata?: ReadonlyArray<{ readonly label: string; readonly value: string }> | undefined
   readonly actions?: ReadonlyArray<Action> | undefined
+  /**
+   * Makes the bar's field this view's input, like a chat's reply box: ↵ with text in it calls
+   * `onSubmit` with the text and clears the field (↵ on an empty field still runs the first
+   * action). The view keeps to its bottom as it grows.
+   */
+  readonly input?: DetailInput | undefined
+  /**
+   * What the view's work is doing. A view with an activity has the wand summon its oracle, which
+   * keeps it company at the page's corner and acts it out: looking up while `thinking`, spinning
+   * sparks while `working`, hopping along while `speaking` (and what's added to the markdown
+   * then writes itself in, letter by letter), beaming when it goes back to `idle`, guttering when
+   * `failed`. The agent's conversations use it.
+   */
+  readonly activity?: Activity | undefined
+  /**
+   * A conversation, drawn in place of `markdown` (which is still what copying gets): each
+   * utterance in its voice. Add to its end as the conversation goes; what an oracle or note
+   * utterance gains while the activity is `speaking` or `working` writes itself in.
+   */
+  readonly transcript?: ReadonlyArray<Utterance> | undefined
+}
+
+export type Activity = "idle" | "thinking" | "working" | "speaking" | "failed"
+
+/**
+ * One turn of a conversation shown by a detail view (`Detail.transcript`): what the user said,
+ * what the oracle said (in its own voice and glow, written in as it arrives), or a note about
+ * what it did.
+ */
+export interface Utterance {
+  readonly voice: "user" | "oracle" | "note"
+  readonly markdown: string
+}
+
+export interface DetailInput {
+  readonly placeholder?: string | undefined
+  readonly onSubmit: (text: string) => Effect.Effect<unknown, unknown, SpellServices>
 }
 
 export type View = List | Detail

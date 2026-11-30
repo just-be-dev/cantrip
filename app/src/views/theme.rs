@@ -52,6 +52,49 @@ impl Theme {
     pub fn palette(self) -> super::palette::Palette {
         super::palette::of(self)
     }
+
+    /// The oracle's voice: the face its words are set in, and the light that stays on them.
+    /// Both themes speak in Luminari, an old-world face that ships with macOS; Sigil's words
+    /// glow gold, Arcane's violet.
+    pub fn oracle_voice(self) -> (rune::TextStyle, rune::Color) {
+        let face = rune::Family::Named("Luminari, Iowan Old Style, Palatino, Georgia");
+        let p = self.palette();
+        match self {
+            Theme::Sigil => (
+                rune::TextStyle::new(16.5, 400.0).family(face).lh(25.0),
+                p.glow,
+            ),
+            Theme::Arcane => (
+                rune::TextStyle::new(16.5, 400.0).family(face).lh(25.0),
+                p.glow.mix(p.glow2, 0.35),
+            ),
+        }
+    }
+
+    /// What the oracle says as it rises (`!`), written out under it: one of these, a different
+    /// one each time it's summoned (`listening::greeting`).
+    pub fn greetings(self) -> &'static [&'static str] {
+        match self {
+            Theme::Sigil => &[
+                "How may I serve?",
+                "What would you know?",
+                "Speak, and I shall answer.",
+                "What do you seek?",
+                "What is your will?",
+                "I am listening.",
+                "Ask, and it shall be told.",
+            ],
+            Theme::Arcane => &[
+                "How may I serve?",
+                "The stars are listening.",
+                "What would you know?",
+                "Ask, and the stars shall answer.",
+                "What do you seek?",
+                "I am here. Ask.",
+                "What shall we find?",
+            ],
+        }
+    }
 }
 
 #[cfg(test)]

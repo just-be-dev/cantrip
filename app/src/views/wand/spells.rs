@@ -1,9 +1,10 @@
-//! The wand writing the query. Each typed character stays hidden while the wand's magic
-//! carries it to its place, then shows. Arcane: a spark flies from the tip and the character
-//! appears as it lands, glowing, cooling to the text's colour; a deleted character's ghost
-//! fades where it was while its dust streams back into the tip. Sigil (`sigil.rs`): an orb
-//! lands as the letter's rune, which dissolves into it; a deleted letter turns back into its
-//! rune and the wand draws it in. Each edit keeps the theme it was made in. All of it is a
+//! The wand writing the query. A typed character shows the moment it's typed, never later:
+//! the magic follows it rather than bringing it, so typing has no latency. It comes in hot and
+//! stays so until the wand's magic reaches it, then cools to the text's colour. Arcane: a spark
+//! flies from the tip and lands on it in a pop of light; a deleted character's ghost fades
+//! where it was while its dust streams back into the tip. Sigil (`sigil.rs`): an orb lands on
+//! the letter as its rune, which flares over it and dissolves; a deleted letter turns back into
+//! its rune and the wand draws it in. Each edit keeps the theme it was made in. All of it is a
 //! function of the frame clock, drawn by the view: the field's per-frame [`Span`]s hide and
 //! colour the characters, and a layer over the window holds the rest.
 
@@ -221,7 +222,8 @@ impl Spells {
                 continue;
             };
             if g.theme == Theme::Sigil {
-                // Hidden until its rune has dissolved into it, then cooling from gold.
+                // Gold from the moment it's typed until its rune has dissolved over it, then
+                // cooling.
                 let gold = p.glow.mix(Color::WHITE, 0.15);
                 for (k, i, c) in chars_of(query, g.start, g.end) {
                     let v = g.landed(t, k);
@@ -231,7 +233,7 @@ impl Spells {
                             let heat = 1.0 - (s / sigil::COOL).min(1.0);
                             p.text.mix(gold, heat * heat)
                         }
-                        _ => Color::TRANSPARENT,
+                        _ => gold,
                     };
                     spans.push(Span::new(i, i + c.len_utf8()).color(color));
                 }
@@ -240,9 +242,10 @@ impl Spells {
             let age = g.born.map_or(0.0, |(b, _)| (t - b) as f32);
             for (k, (i, c)) in chars.char_indices().enumerate() {
                 let landed = age - g.flight - k as f32 * stagger(g);
-                // Not stamped yet (typed after this frame's poll): its spark hasn't left.
+                // Hot until its spark lands (or before it's left: typed after this frame's
+                // poll), then cooling.
                 let color = if g.born.is_none() || landed < 0.0 {
-                    Color::TRANSPARENT
+                    hot
                 } else {
                     let heat = 1.0 - (landed / HEAT).min(1.0);
                     p.text.mix(hot, heat * heat)

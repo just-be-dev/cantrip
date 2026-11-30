@@ -60,6 +60,48 @@ it from the 🪄 menu bar icon, or in **Settings**. The menu also has:
 
 The bar's search finds the same commands.
 
+## The agent
+
+Type `!` and the wand summons the agent: the `!` vanishes, the wand thrusts,
+the results make way for a summoning circle, and an oracle rises out of it, a
+little flame with ink-dark eyes, looking up at you, and writes its greeting
+beneath (a different one each time: "How may I serve?", "What would you
+know?"…). Say what you want (`what's filling up my disk?`) and ↵. The
+conversation opens with the oracle at the corner of the page, acting out its
+turn: it looks up with lights circling while it thinks (and a rune turns where
+its words will come), squints and spins sparks while a command runs, hops along
+as it answers, and beams when it's done. Your own words stand in the bar's face. It speaks in its own hand, an old-world face
+(Luminari) with a soft glow that stays on its words, and its answer writes
+itself in: each letter comes into being as an arcane mark (a rune in Sigil, a
+star in Arcane) that melts into the letter, glowing, then cooling to ink. The commands it runs are
+listed as it runs them.
+
+The field becomes the reply box: type and ↵ to answer it, or ↵ on an empty
+field to copy its answer (⌘K has Copy Conversation, Stop, and New Conversation).
+Esc leaves, which stops a turn that's still going, and brings you back to the
+oracle listening; ⌫ on the empty field (or Esc again) sends it away.
+
+While the oracle is there, the footer shows what it's set to (`Sonnet 5.5 ·
+High effort`). Change either in ⌘K (Model, Effort), or click the footer: the
+models are your provider's (for Anthropic, the newest of each line, listed with
+your sign-in), and the efforts are the ones the model takes. A change holds for
+the conversation you're in from its next message, and for every one after;
+it's saved in config.json.
+
+The agent is built with [Tardigrade](https://tardigrade.sh), hosted inside the
+spell host. It has a shell and file tools in your home folder by default, and
+runs commands as you; it's told to ask before anything destructive. Each
+conversation is a durable Tardigrade thread under
+`~/Library/Application Support/Cantrip/agent`.
+
+It runs Claude Sonnet 5.5, signed in with the **Claude CLI's login**: if
+`claude` works in your terminal, `!` works too, on your Claude subscription, with
+no API key. Cantrip reads the CLI's token (`CLAUDE_CODE_OAUTH_TOKEN` if set, as
+`claude setup-token` prints, else the CLI's keychain item), and when it has
+expired runs `claude` to renew it rather than renewing it itself, so the CLI
+stays signed in. To use an API key or another provider instead, configure
+`agent` in [config.json](#config).
+
 ## Keys
 
 | Key | Does |
@@ -69,6 +111,7 @@ The bar's search finds the same commands.
 | ↵ / ⌘↵ | first / second action |
 | ⌘K | every action for the selection |
 | Esc | close actions → go back one view → clear the search → hide |
+| `!` | summon the oracle to ask it something (see [The agent](#the-agent)); ⌫ sends it away |
 | ⌘R | Reload Grimoire (from the root search) |
 | ⌘, | Settings |
 
@@ -174,6 +217,16 @@ export const search = Spell.make({
 | `Ui.toast({ title, message?, style? })` | footer message |
 | `Ui.hud(text)` / `Ui.hide` | hide the bar (and flash a message) |
 | `Ui.copy(text)` / `Ui.open(urlOrPath)` | clipboard / default handler |
+
+A detail view can take input, as the agent's conversation does:
+`View.detail({ markdown, input: { placeholder, onSubmit: (text) => effect } })`
+makes the bar's field its reply box. ↵ with text runs `onSubmit` and clears the
+field; on an empty field it runs the first action. The view keeps to its bottom.
+Give it a `transcript` of utterances (`{ voice: "user" | "oracle" | "note",
+markdown }`) and it draws a conversation, the oracle's words in its own voice.
+Give it an `activity` (`"thinking"`, `"working"`, `"speaking"`, `"idle"`,
+`"failed"`) and the wand summons the oracle to act it out, and what's said while
+it speaks writes itself in.
 
 ## Daemons
 
@@ -339,6 +392,39 @@ installed app needs no bun of its own. A `cargo run` build looks in
 `~/.bun/bin`, the mise shims, Homebrew, and your login shell. It needs bun ≥
 1.4.4; the host log warns if it's older.
 
+`agent` configures [the agent](#the-agent). Everything in it is optional:
+
+```json
+{
+  "agent": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "effort": "high",
+    "auth": "claude",
+    "directory": "~",
+    "tools": true,
+    "instructions": "Answer in British English."
+  }
+}
+```
+
+`provider` is `anthropic` (the default), `openai`, `openrouter`, `google`, or any
+other Tardigrade knows; for one it doesn't, give `baseUrl` and `protocol`
+(`anthropic-messages`, `openai-responses`, or `openai-chat-completions`).
+`model` defaults to a current model for the three named first
+(`claude-sonnet-5-5` for Anthropic). `effort` (`low`, `medium`, `high`,
+`xhigh`, `max`; default `high`) is how hard it thinks, for models that take one.
+⌘K sets both and writes them here. Other providers' models aren't listed: add
+more to choose from as `models` (ids). `auth` is how it signs in: `claude`, the
+Claude CLI's login (Anthropic's default), or `key`, an API key (the default for
+every other provider, and for Anthropic once `apiKey` or `apiKeyEnv` is given).
+The key is read from `apiKeyEnv` (default: the provider's, like
+`ANTHROPIC_API_KEY`) in the host's environment, then your login shell's, or
+given directly as `apiKey`.
+`directory` is where its shell and file tools work; `"tools": false` takes them
+away. `instructions` are added to its system prompt; `contextWindow` (tokens,
+default 200000) sets when it compacts. It's read for each new conversation.
+
 Environment variables, for development:
 
 | Variable | |
@@ -348,12 +434,14 @@ Environment variables, for development:
 | `CANTRIP_SHOW_ON_LAUNCH=1` | open the bar at launch |
 | `CANTRIP_KEEP_OPEN=1` | don't hide when the bar loses focus |
 | `CANTRIP_BIN_DIR` | where command links go (default `~/.local/bin`) |
+| `CANTRIP_CONFIG` | the agent reads this config.json instead |
+| `CANTRIP_AGENT_DATA` | where the agent keeps its conversations |
 
 ## Layout
 
 ```text
 app/        Rust crate on Rune: panel, hotkey, host bridge, views, menu bar (src/)
-runtime/    the `cantrip` package: SDK (src/sdk) and bun host (src/host)
+runtime/    the `cantrip` package: SDK (src/sdk), bun host (src/host), and the Tardigrade agent (src/agent)
 grimoire/   example spells and daemons, copied (disabled) to ~/.config/cantrip/grimoire on first run
 scripts/    bundle.sh builds Cantrip.app; release.sh publishes it to the website
 site/       the website, cantrip.just-be.dev (Astro), where Cantrip is downloaded from

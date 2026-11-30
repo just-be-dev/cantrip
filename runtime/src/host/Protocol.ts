@@ -38,8 +38,44 @@ export const Handoff = Schema.Struct({ type: Schema.tag("handoff") })
 export const SetEnabled = Schema.Struct({ type: Schema.tag("setEnabled"), entry: Schema.String, enabled: Schema.Boolean })
 /** The user opened a daemon's menu. */
 export const MenuOpened = Schema.Struct({ type: Schema.tag("menuOpened"), daemon: Schema.String })
+/** `!` and a request in the root search: start a conversation with the agent as `session`. */
+export const Ask = Schema.Struct({ type: Schema.tag("ask"), session: Schema.String, prompt: Schema.String })
+/** ↵ with text in the field over a detail view that takes input (`WireView` detail `input`). */
+export const Submit = Schema.Struct({
+  type: Schema.tag("submit"),
+  session: Schema.String,
+  depth: Schema.Int,
+  text: Schema.String
+})
 
-export const Inbound = Schema.Union([Run, Query, InvokeAction, Pop, Close, Reload, MenuSelect, MenuOpened, Handoff, SetEnabled]).pipe(
+/** The oracle was summoned: send what the agent is set to, and could be (`agent`). */
+export const AgentOptions = Schema.Struct({ type: Schema.tag("agentOptions") })
+/**
+ * Set the agent's model or effort (⌘K in the bar): saved in config.json's `agent`, for the open
+ * conversation from its next message and every one after. Answered with `agent`.
+ */
+export const SetAgent = Schema.Struct({
+  type: Schema.tag("setAgent"),
+  model: Schema.optionalKey(Schema.String),
+  effort: Schema.optionalKey(Schema.String)
+})
+
+export const Inbound = Schema.Union([
+  Run,
+  Query,
+  InvokeAction,
+  Pop,
+  Close,
+  Reload,
+  MenuSelect,
+  MenuOpened,
+  Handoff,
+  SetEnabled,
+  Ask,
+  Submit,
+  AgentOptions,
+  SetAgent
+]).pipe(
   Schema.toTaggedUnion("type")
 )
 export type Inbound = typeof Inbound.Type
@@ -101,6 +137,14 @@ export type WireView =
     readonly markdown: string
     readonly metadata: ReadonlyArray<{ readonly label: string; readonly value: string }>
     readonly actions: ReadonlyArray<WireAction>
+    /** The field is this view's input: ↵ with text sends `submit`, and the view keeps to its bottom. */
+    readonly input?: { readonly placeholder?: string | undefined } | undefined
+    /** What its work is doing: the wand summons its oracle to act it out (`View.Activity`). */
+    readonly activity?: "idle" | "thinking" | "working" | "speaking" | "failed" | undefined
+    /** A conversation, drawn in place of `markdown` (`View.Utterance`). */
+    readonly transcript?:
+      | ReadonlyArray<{ readonly voice: "user" | "oracle" | "note"; readonly markdown: string }>
+      | undefined
   }
 
 export type WireTone = "normal" | "warning" | "critical"
@@ -156,7 +200,23 @@ export interface WireStatusItem {
   readonly hideLeft: boolean
 }
 
+/** A model the agent can be set to. */
+export interface WireModel {
+  /** The provider's id for it, which `setAgent` takes. */
+  readonly id: string
+  /** For showing: "Sonnet 5.5". */
+  readonly name: string
+  /** The efforts it takes (`low` … `max`), weakest first; none when it has no such setting. */
+  readonly efforts: ReadonlyArray<string>
+}
+
 export type Outbound =
+  /**
+   * What the agent is set to and could be: its model, the effort it's asked for (none when the
+   * model has no such setting), and the models to choose from (just its own until they've been
+   * listed).
+   */
+  | { readonly type: "agent"; readonly model: WireModel; readonly effort?: string | undefined; readonly models: ReadonlyArray<WireModel> }
   | {
     readonly type: "commands"
     readonly commands: ReadonlyArray<WireCommand>
