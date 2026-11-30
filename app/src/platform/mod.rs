@@ -136,11 +136,11 @@ pub fn save_string(key: &str, value: &str) {
     };
 }
 
-fn default_bool(key: &str) -> bool {
+pub fn default_bool(key: &str) -> bool {
     NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(key))
 }
 
-fn set_default_bool(key: &str, value: bool) {
+pub fn set_default_bool(key: &str, value: bool) {
     NSUserDefaults::standardUserDefaults().setBool_forKey(value, &NSString::from_str(key));
 }
 

@@ -171,11 +171,15 @@ pub enum Builtin {
     UseTheme(Theme),
     /// Open the settings (`Settings`).
     OpenSettings,
+    /// Take Cantrip's own item out of the menu bar, or put it back. Daemons' items are
+    /// their own and stay either way. The root search offers whichever applies.
+    HideMenuBarIcon,
+    ShowMenuBarIcon,
 }
 
 impl Builtin {
     /// The ones the root search offers. (`UseTheme` is the picker's.)
-    pub const ALL: [Builtin; 8] = [
+    pub const ALL: [Builtin; 10] = [
         Builtin::ReloadGrimoire,
         Builtin::RestartHost,
         Builtin::OpenGrimoire,
@@ -183,6 +187,8 @@ impl Builtin {
         Builtin::OpenJournal,
         Builtin::ChooseTheme,
         Builtin::OpenSettings,
+        Builtin::HideMenuBarIcon,
+        Builtin::ShowMenuBarIcon,
         Builtin::Quit,
     ];
 
@@ -198,6 +204,8 @@ impl Builtin {
             Builtin::UseTheme(Theme::Sigil) => "theme:sigil",
             Builtin::UseTheme(Theme::Arcane) => "theme:arcane",
             Builtin::OpenSettings => "settings",
+            Builtin::HideMenuBarIcon => "hideMenuBarIcon",
+            Builtin::ShowMenuBarIcon => "showMenuBarIcon",
         }
     }
 
@@ -217,6 +225,10 @@ impl Builtin {
             Builtin::OpenSettings => {
                 "Change the hotkey, the theme, and whether Cantrip opens at login"
             }
+            Builtin::HideMenuBarIcon => {
+                "Take the wand out of the menu bar; spells' items stay, and the hotkey still opens the bar"
+            }
+            Builtin::ShowMenuBarIcon => "Put the wand back in the menu bar",
         }
     }
 
@@ -232,6 +244,8 @@ impl Builtin {
             Builtin::UseTheme(Theme::Sigil) => "Sigil Theme",
             Builtin::UseTheme(Theme::Arcane) => "Arcane Theme",
             Builtin::OpenSettings => "Settings",
+            Builtin::HideMenuBarIcon => "Hide from Menu Bar",
+            Builtin::ShowMenuBarIcon => "Show in Menu Bar",
         }
     }
 
@@ -248,6 +262,8 @@ impl Builtin {
             Builtin::UseTheme(Theme::Sigil) => "seal",
             Builtin::UseTheme(Theme::Arcane) => "sparkles",
             Builtin::OpenSettings => "gearshape",
+            Builtin::HideMenuBarIcon => "eye.slash",
+            Builtin::ShowMenuBarIcon => "menubar.rectangle",
         }
     }
 }
@@ -412,6 +428,8 @@ pub struct Cantrip {
     pub wand: Wand,
     /// How the bar's magic looks (`views::theme`).
     pub theme: Theme,
+    /// Cantrip's own menu bar item is hidden (saved in user defaults). Daemons' items aren't.
+    pub icon_hidden: bool,
     /// Where the last glide is headed and when it was asked for: key repeat asks again before
     /// the list gets there, so the next step starts from where it's going.
     scroll_target: Option<(f32, Instant)>,
@@ -429,6 +447,7 @@ impl Cantrip {
         let usage = services.load_usage();
         let learned = services.load_learned();
         let theme = services.load_theme().unwrap_or_default();
+        let icon_hidden = services.load_icon_hidden();
         Cantrip {
             commands: Vec::new(),
             entries: Vec::new(),
@@ -472,6 +491,7 @@ impl Cantrip {
             scroll: Rc::default(),
             wand: Wand::new(),
             theme,
+            icon_hidden,
             scroll_target: None,
             root_query: String::new(),
             root_selection: 0,
@@ -926,6 +946,14 @@ impl Cantrip {
             }
         }
         for builtin in Builtin::ALL {
+            let moot = if self.icon_hidden {
+                Builtin::HideMenuBarIcon
+            } else {
+                Builtin::ShowMenuBarIcon
+            };
+            if builtin == moot {
+                continue;
+            }
             let row = Row {
                 id: format!("builtin:{}", builtin.raw()),
                 title: builtin.title().into(),
@@ -1255,6 +1283,41 @@ impl Cantrip {
                 let title = format!("{} theme", theme.title());
                 self.show_toast(ToastStyle::Success, &title, None, tx);
             }
+            Builtin::HideMenuBarIcon => {
+                self.set_icon_hidden(true);
+                let message = self.icon_hidden_hint();
+                self.show_toast(
+                    ToastStyle::Success,
+                    "Hidden from the menu bar",
+                    Some(message),
+                    tx,
+                );
+            }
+            Builtin::ShowMenuBarIcon => {
+                self.set_icon_hidden(false);
+                self.show_toast(ToastStyle::Success, "Back in the menu bar", None, tx);
+            }
+        }
+    }
+
+    /// Show or hide Cantrip's own menu bar item, and remember it. Daemons' items stay put.
+    pub fn set_icon_hidden(&mut self, hidden: bool) {
+        self.icon_hidden = hidden;
+        self.services.show_main_item(!hidden);
+        self.services.save_icon_hidden(hidden);
+        self.changed();
+    }
+
+    /// How to get the wand back once it's gone from the menu bar.
+    pub fn icon_hidden_hint(&self) -> String {
+        // The hotkey as it is now: Settings can change it, and one that didn't register
+        // can't open the bar, so point at opening Cantrip again instead.
+        match &self.hotkey_error {
+            None => format!(
+                "{} → Show in Menu Bar brings it back",
+                crate::config::hotkey_label(&self.hotkey)
+            ),
+            Some(_) => "Open Cantrip again, then choose Show in Menu Bar to bring it back".into(),
         }
     }
 

@@ -229,6 +229,11 @@ fn menu_key(name: &str) -> Option<String> {
     }
 }
 
+/// The hotkey as menus write it (⌥Space), for messages: its keycaps run together.
+pub fn hotkey_label(hotkey: &str) -> String {
+    hotkey_keycaps(hotkey).concat()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MenuMods {
     pub cmd: bool,

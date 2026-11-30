@@ -1176,6 +1176,63 @@ fn disabled_spells_are_enabled_from_the_book() {
 }
 
 #[test]
+fn cantrips_own_menu_bar_item_hides_apart_from_the_daemons() {
+    let mut rt = runtime(fixtures::root);
+    type_text(&mut rt, "menu bar");
+    let found = titles(&rt);
+    assert!(found.contains(&"Hide from Menu Bar".to_string()));
+    assert!(
+        !found.contains(&"Show in Menu Bar".to_string()),
+        "only the one that applies is offered"
+    );
+    rt.update(|s, tx| s.perform_builtin(crate::store::Builtin::HideMenuBarIcon, tx));
+    assert_eq!(log(&mut rt), ["menu-bar-icon false"]);
+    assert!(rt.state.icon_hidden);
+    assert_eq!(
+        rt.state.toast.as_ref().map(|t| t.title.as_str()),
+        Some("Hidden from the menu bar")
+    );
+    assert!(rt.state.visible, "the bar stays open on the toast");
+    assert!(!rt.state.daemons.is_empty(), "daemons keep their own items");
+
+    rt.update(|s, _| s.set_query("menu bar".into()));
+    let found = titles(&rt);
+    assert!(found.contains(&"Show in Menu Bar".to_string()));
+    assert!(!found.contains(&"Hide from Menu Bar".to_string()));
+    rt.update(|s, _| s.set_query("keep awake".into()));
+    assert_eq!(
+        titles(&rt)[0],
+        "Keep Awake",
+        "daemon menus are still in the search"
+    );
+
+    rt.update(|s, tx| s.perform_builtin(crate::store::Builtin::ShowMenuBarIcon, tx));
+    assert_eq!(log(&mut rt), ["menu-bar-icon true"]);
+    assert!(!rt.state.icon_hidden);
+}
+
+#[test]
+fn the_way_back_names_the_hotkey_as_it_is_now() {
+    let mut rt = runtime(fixtures::root);
+    let default = crate::config::hotkey_label(crate::config::DEFAULT_HOTKEY);
+    assert!(rt.state.icon_hidden_hint().starts_with(&default));
+
+    // Changed in Settings: the hint follows.
+    rt.update(|s, _| s.hotkey = "shift+cmd+k".into());
+    let changed = crate::config::hotkey_label("shift+cmd+k");
+    assert_ne!(changed, default);
+    assert!(rt.state.icon_hidden_hint().starts_with(&changed));
+
+    // A hotkey that didn't register can't bring the bar back.
+    rt.update(|s, _| s.hotkey_error = Some("taken".into()));
+    assert!(
+        rt.state
+            .icon_hidden_hint()
+            .starts_with("Open Cantrip again")
+    );
+}
+
+#[test]
 fn the_grimoire_folder_is_still_a_command_away() {
     let mut rt = runtime(fixtures::root);
     type_text(&mut rt, "grimoire in finder");

@@ -22,6 +22,9 @@ use crate::views::hud::Hud;
 /// How long a HUD stays up before it fades.
 const HUD_LIFE: Duration = Duration::from_millis(1600);
 
+/// User defaults key: Cantrip's own menu bar item is hidden.
+const ICON_HIDDEN: &str = "hideMenuBarIcon";
+
 #[derive(Default)]
 pub struct Services {
     pub live: bool,
@@ -132,6 +135,25 @@ impl Services {
     pub fn status(&mut self, daemon: &str, item: &WireStatusItem) {
         if let Some(bar) = &mut self.daemon_bar {
             bar.update(daemon, item);
+        }
+    }
+
+    /// Show or hide Cantrip's own menu bar item. Daemons' items are untouched.
+    pub fn show_main_item(&mut self, visible: bool) {
+        match &self.main_item {
+            Some(item) => item.set_visible(visible),
+            None => self.log.push(format!("menu-bar-icon {visible}")),
+        }
+    }
+
+    /// Whether Cantrip's own item was hidden from the menu bar.
+    pub fn load_icon_hidden(&self) -> bool {
+        self.live && crate::platform::default_bool(ICON_HIDDEN)
+    }
+
+    pub fn save_icon_hidden(&mut self, hidden: bool) {
+        if self.live {
+            crate::platform::set_default_bool(ICON_HIDDEN, hidden);
         }
     }
 

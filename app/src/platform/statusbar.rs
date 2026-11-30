@@ -118,10 +118,12 @@ pub enum MainCommand {
     RestartHost,
     OpenSettings,
     ToggleLogin,
+    /// Take Cantrip's own item out of the menu bar (daemons' items stay).
+    HideIcon,
     Quit,
 }
 
-const MAIN_COMMANDS: [MainCommand; 9] = [
+const MAIN_COMMANDS: [MainCommand; 10] = [
     MainCommand::OpenPanel,
     MainCommand::OpenGrimoire,
     MainCommand::RevealGrimoire,
@@ -130,6 +132,7 @@ const MAIN_COMMANDS: [MainCommand; 9] = [
     MainCommand::RestartHost,
     MainCommand::OpenSettings,
     MainCommand::ToggleLogin,
+    MainCommand::HideIcon,
     MainCommand::Quit,
 ];
 
@@ -216,6 +219,11 @@ impl MainItem {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add(MainCommand::OpenSettings, "Settings…", ",", "gearshape");
         let login = add(MainCommand::ToggleLogin, "Launch at Login", "", "sunrise");
+        add(MainCommand::HideIcon, "Hide from Menu Bar", "", "eye.slash").setToolTip(Some(
+            &NSString::from_str(
+                "Spells' own items stay. Show in Menu Bar, in the bar, brings it back",
+            ),
+        ));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add(MainCommand::Quit, "Quit Cantrip", "q", "power");
         item.setMenu(Some(&menu));
@@ -249,6 +257,11 @@ impl MainItem {
             mask |= NSEventModifierFlags::Shift
         }
         self.open.setKeyEquivalentModifierMask(mask);
+    }
+
+    /// Show or hide Cantrip's own item. Daemons' items are their own and don't follow it.
+    pub fn set_visible(&self, visible: bool) {
+        self.item.setVisible(visible);
     }
 
     pub fn refresh_login(&self) {

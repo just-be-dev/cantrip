@@ -76,6 +76,13 @@ fn main() {
         .accessory()
         .configured_options(WindowOptions::launcher_panel().macos(|native| native.shadow(false)))
         .on_focus(|s, focused, _| s.focus_changed(focused))
+        // Opening Cantrip again (Finder, Spotlight, `open`) shows the bar: the way back when
+        // its menu bar item is hidden and the hotkey is forgotten.
+        .on_reopen(|s, _, tx| {
+            s.show_panel();
+            tx.wake_after(store::REVEAL_FALLBACK + Duration::from_millis(50));
+            true
+        })
         .on_quit(|s, _| {
             if let Some(host) = &mut s.services.host {
                 host.stop();
@@ -189,6 +196,7 @@ fn start(s: &mut Cantrip, config: Config, handle: AppHandle<Cantrip>) {
     s.services.main_item = Some(MainItem::new(mtm, menu, move |command| {
         menu_handle.update(move |s, tx| main_command(s, command, tx))
     }));
+    s.services.show_main_item(!s.icon_hidden);
 
     // The theme chosen in the bar wins; until there is one, config.json's.
     if s.services.load_theme().is_none()
@@ -242,6 +250,12 @@ fn main_command(s: &mut Cantrip, command: MainCommand, tx: &mut Tx) {
             s.services.toggle_login();
             s.login = s.services.login_enabled();
             s.changed();
+        }
+        MainCommand::HideIcon => {
+            s.set_icon_hidden(true);
+            let message = format!("Hidden from the menu bar · {}", s.icon_hidden_hint());
+            let theme = s.theme;
+            s.services.hud(&message, theme);
         }
         MainCommand::Quit => tx.quit(),
     }
