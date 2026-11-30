@@ -30,7 +30,12 @@ echo "  bun: $("$app/Contents/Resources/bun/bun" --version) (from $bun_path)"
 echo "→ staging runtime (production deps)"
 rsync -a --delete --exclude node_modules --exclude '*.log' "$root/runtime/" "$app/Contents/Resources/runtime/"
 (cd "$app/Contents/Resources/runtime" && "$app/Contents/Resources/bun/bun" install --production --frozen-lockfile --ignore-scripts >/dev/null)
+"$root/scripts/prune-runtime.sh" "$app/Contents/Resources/runtime"
 rsync -a --delete --exclude node_modules "$root/grimoire/" "$app/Contents/Resources/grimoire/"
+
+# The pruned runtime must still start, load spells, and import the agent.
+echo "→ smoke-testing the host inside the app"
+"$app/Contents/Resources/bun/bun" "$root/scripts/smoke-bundle.ts" "$app"
 
 # Signed with Cantrip's one self-signed certificate when it's in a keychain (CANTRIP_SIGN_IDENTITY
 # names another): macOS keys permissions like Accessibility to the signature's designated
