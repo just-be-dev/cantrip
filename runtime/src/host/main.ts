@@ -22,7 +22,7 @@ import { Sessions } from "./Sessions.ts"
 import { Wire } from "./Wire.ts"
 
 /** Keep in sync with `engines.bun` in package.json and the pin in mise.toml. */
-const MinimumBun = "1.4.4"
+const MinimumBun = "1.5.0"
 
 const main = Effect.gen(function*() {
   const wire = yield* Wire
