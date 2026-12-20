@@ -464,7 +464,7 @@ mise run site-media         # re-render the site's screenshots and demo video fr
 Releases publish themselves. Every push to `main` that touches the app (`app/`, `runtime/`,
 `grimoire/`, the build scripts) reaches the GitHub mirror, where
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds Cantrip.app on macOS and
-runs `scripts/release.sh`, which uploads it through `PUT /api/releases/<version>`. The site accepts
+runs `scripts/release.sh`, which uploads it in parts through `/api/releases/<version>/upload`. The site accepts
 only that workflow on `main`, by its GitHub OIDC token, so there's no secret to keep. Versions are
 Info.plist's version plus the commit (`0.1.0-0da9964`); bump Info.plist for one worth naming.
 

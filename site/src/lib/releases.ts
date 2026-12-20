@@ -4,8 +4,9 @@
  *   releases/Cantrip-<version>.zip   one zipped Cantrip.app per release
  *   latest.json                      the {@link Release} the site offers
  *
- * `scripts/release.sh` builds and uploads a release through
- * `PUT /api/releases/<version>` (see src/pages/api/releases/[version].ts).
+ * `scripts/release.sh` builds and uploads a release in parts through
+ * `/api/releases/<version>/upload` (src/pages/api/releases/[version]/upload.ts);
+ * latest.json changes only once a zip is whole and its SHA-256 checked.
  */
 import { env } from "cloudflare:workers";
 

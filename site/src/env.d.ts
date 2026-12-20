@@ -11,7 +11,7 @@ declare namespace Cloudflare {
      * (src/pages/api/releases/[version].ts). Unset: no one may.
      */
     RELEASE_GITHUB_REPOSITORY?: string;
-    /** `alchemy dev` only: a shared token for `PUT /api/releases/<version>`, as there's no GitHub. */
+    /** `alchemy dev` only: a shared token for publishing (`/api/releases/<version>/upload`), as there's no GitHub. */
     RELEASE_TOKEN?: string;
   }
 }

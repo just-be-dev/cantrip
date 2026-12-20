@@ -7,7 +7,7 @@
  * Releases publish themselves: on every push to main that touches the app,
  * GitHub Actions (.github/workflows/release.yml, on the GitHub mirror) builds
  * Cantrip.app on macOS and uploads it through the site
- * (`PUT /api/releases/<version>`) with the run's GitHub OIDC token, which the
+ * (in parts, `/api/releases/<version>/upload`) with the run's GitHub OIDC token, which the
  * site verifies against RELEASE_GITHUB_REPOSITORY. Nothing secret is kept.
  * `alchemy dev` has no GitHub, so a local stack binds a random RELEASE_TOKEN
  * instead (read it from .alchemy/state to try scripts/release.sh locally).
